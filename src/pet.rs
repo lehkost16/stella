@@ -1,0 +1,962 @@
+use crate::assets::{AssetStore, Element, UnitSeq};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tiny_skia::Color;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetPhase {
+    Idle,
+    Stroll,
+    DragAim,
+    PinballBounce,
+    SkillReady,
+    SpecialLand,
+    SpecialPose,
+    Cheer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxKind {
+    Spark,
+    Star,
+    Orb,
+}
+
+#[derive(Debug, Clone)]
+pub struct PetUnit {
+    pub char_idx: usize,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub facing_left: bool,
+    pub bounce_count: u32,
+    pub phase: PetPhase,
+    pub phase_t: f32,
+    pub ai_timer: f32,
+    pub stroll_vx: f32,
+    pub stroll_vy: f32,
+    pub squash_t: f32,
+    pub trail_cd: f32,
+    pub home_cursor: usize,
+}
+
+impl Default for PetUnit {
+    fn default() -> Self {
+        Self {
+            char_idx: 0,
+            x: 300.0,
+            y: 220.0,
+            vx: 0.0,
+            vy: 0.0,
+            facing_left: false,
+            bounce_count: 0,
+            phase: PetPhase::Idle,
+            phase_t: 0.0,
+            ai_timer: 0.9,
+            stroll_vx: 80.0,
+            stroll_vy: 0.0,
+            squash_t: 0.0,
+            trail_cd: 0.0,
+            home_cursor: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Particle {
+    pub kind: FxKind,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub px: f32,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SpeechBubble {
+    pub text: String,
+    pub elem: Option<Element>,
+    pub t: f32,
+    pub max_t: f32,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct SkillRibbon {
+    pub text: String,
+    pub elem: Option<Element>,
+    pub t: f32,
+}
+
+pub const SPRITE_SCALE: f32 = 3.0;
+pub const AUTO_ROTATE_INTERVAL: f32 = 30.0;
+
+#[derive(Serialize, Deserialize)]
+struct SavedState {
+    char_dev: String,
+    auto_roam: bool,
+    #[serde(default)]
+    auto_rotate: bool,
+    fullscreen_mode: bool,
+    theme_mode: u8, // 0 = light, 1 = dark
+    favs: Vec<String>,
+}
+
+pub struct PetEngine {
+    pub stage_w: f32,
+    pub stage_h: f32,
+    pub auto_roam: bool,
+    pub auto_rotate: bool,
+    pub rotate_timer: f32,
+    pub rotate_filter: i32,
+    pub fullscreen_mode: bool,
+    pub theme_dark: bool,
+
+    pub unit: PetUnit,
+    pub particles: Vec<Particle>,
+    pub speech: SpeechBubble,
+    pub ribbon: SkillRibbon,
+    pub favs: Vec<bool>,
+
+    pub drag_active: bool,
+    pub drag_origin: (f32, f32),
+    pub drag_curr: (f32, f32),
+
+    pub clock_t: f32,
+    pub idle_chatter_t: f32,
+    rng: u64,
+}
+
+impl PetEngine {
+    pub fn new(assets: &AssetStore, stage_w: f32, stage_h: f32) -> Self {
+        let mut g = Self {
+            stage_w: stage_w.max(280.0),
+            stage_h: stage_h.max(260.0),
+            auto_roam: true,
+            auto_rotate: false,
+            rotate_timer: AUTO_ROTATE_INTERVAL,
+            rotate_filter: -1,
+            fullscreen_mode: true,
+            theme_dark: true,
+            unit: PetUnit::default(),
+            particles: Vec::new(),
+            speech: SpeechBubble::default(),
+            ribbon: SkillRibbon::default(),
+            favs: vec![false; assets.chars.len()],
+            drag_active: false,
+            drag_origin: (0.0, 0.0),
+            drag_curr: (0.0, 0.0),
+            clock_t: 0.0,
+            idle_chatter_t: 14.0,
+            rng: 0x9e37_79b9_7f4a_7c15,
+        };
+        let idx = assets.find_by_dev("clarisse").unwrap_or(0);
+        g.unit.char_idx = idx;
+        g.unit.x = g.stage_w * 0.72;
+        g.unit.y = g.floor_y();
+        g.speak_line(assets, true);
+        g
+    }
+
+    pub fn floor_y(&self) -> f32 {
+        self.stage_h - 62.0
+    }
+
+    pub fn top_roam_y(&self) -> f32 {
+        // Keep clear of desktop top bar (~49px) so the pet never blocks it.
+        84.0f32.min(self.floor_y())
+    }
+
+    pub fn shadow_y(&self) -> f32 {
+        if self.unit.phase == PetPhase::PinballBounce {
+            self.floor_y()
+        } else {
+            self.unit.y
+        }
+    }
+
+    pub fn seq_for_unit(u: &PetUnit) -> UnitSeq {
+        match u.phase {
+            PetPhase::Stroll => UnitSeq::WalkFront,
+            PetPhase::SkillReady => UnitSeq::SkillReady,
+            PetPhase::SpecialLand => UnitSeq::SpecialLand,
+            PetPhase::SpecialPose => UnitSeq::SpecialPose,
+            PetPhase::Cheer => UnitSeq::Kachidoki,
+            _ => UnitSeq::Neutral,
+        }
+    }
+
+    pub fn set_stage_size(&mut self, w: f32, h: f32) {
+        let old_fl = self.floor_y();
+        self.stage_w = w.max(280.0);
+        self.stage_h = h.max(260.0);
+        let new_fl = self.floor_y();
+        self.unit.x = self.unit.x.clamp(56.0, self.stage_w - 56.0);
+        if (self.unit.y - old_fl).abs() < 8.0 {
+            self.unit.y = new_fl;
+        } else {
+            self.unit.y = self.unit.y.clamp(self.top_roam_y(), new_fl);
+        }
+    }
+
+    fn rand_u32(&mut self) -> u32 {
+        self.rng = self
+            .rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.rng >> 32) as u32
+    }
+
+    fn randf(&mut self, lo: f32, hi: f32) -> f32 {
+        let u = (self.rand_u32() as f32) / (u32::MAX as f32);
+        lo + (hi - lo) * u
+    }
+
+    fn spawn_fx(&mut self, x: f32, y: f32, count: usize, kind: FxKind, color: Color, boost: f32) {
+        for _ in 0..count {
+            if self.particles.len() >= 64 {
+                self.particles.remove(0);
+            }
+            let ang = self.randf(0.0, std::f32::consts::TAU);
+            let spd = self.randf(28.0, 96.0) * boost;
+            let max_life = self.randf(0.45, 0.90);
+            let dx = self.randf(-12.0, 12.0);
+            let dy = self.randf(-8.0, 6.0);
+            self.particles.push(Particle {
+                kind,
+                x: x + dx,
+                y: y + dy,
+                vx: ang.cos() * spd,
+                vy: ang.sin() * spd - 36.0,
+                life: max_life,
+                max_life,
+                px: if kind == FxKind::Orb { 1.5 } else { 2.0 },
+                color,
+            });
+        }
+    }
+
+    pub fn hit_unit(&self, px: f32, py: f32) -> bool {
+        let r = 24.0 * (SPRITE_SCALE / 3.0) + 10.0;
+        let cy = self.unit.y - 18.0 * (SPRITE_SCALE / 3.0);
+        (px - self.unit.x).hypot(py - cy) <= r
+    }
+
+    /// Gentle mouse curiosity: when idle and hovered nearby, glance toward the pointer.
+    pub fn glance_at(&mut self, px: f32) {
+        if self.unit.phase == PetPhase::Idle && (px - self.unit.x).abs() > 18.0 {
+            self.unit.facing_left = px < self.unit.x;
+        }
+    }
+
+    pub fn speak_line(&mut self, assets: &AssetStore, first_only: bool) {
+        // Never overlap dialogue with an active skill animation or skill ribbon.
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose)
+            || self.ribbon.t > 0.0
+        {
+            return;
+        }
+        let Some(m) = assets.chars.get(self.unit.char_idx) else {
+            return;
+        };
+        if m.curated_lines.is_empty() {
+            return;
+        }
+        let idx = if first_only {
+            0
+        } else {
+            let cur = self.unit.home_cursor % m.curated_lines.len();
+            self.unit.home_cursor = (cur + 1) % m.curated_lines.len();
+            cur
+        };
+        self.speech = SpeechBubble {
+            text: m.curated_lines[idx].clone(),
+            elem: Some(m.elem),
+            t: 4.5,
+            max_t: 4.5,
+        };
+    }
+
+    pub fn poke_unit(&mut self, assets: &AssetStore) {
+        match self.unit.phase {
+            PetPhase::SpecialLand | PetPhase::SpecialPose => return,
+            PetPhase::PinballBounce => {
+                self.unit.vy = -self.randf(420.0, 560.0);
+                self.unit.vx += self.randf(-160.0, 160.0);
+            }
+            _ => {
+                self.unit.phase = PetPhase::Cheer;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = 1.25;
+            }
+        }
+        self.unit.squash_t = 1.0;
+        let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
+        if let Some(m) = assets.chars.get(ci) {
+            self.spawn_fx(ux, uy - 34.0, 6, FxKind::Spark, m.elem.color(), 0.75);
+        }
+        self.speak_line(assets, false);
+    }
+
+    pub fn launch_unit(&mut self, assets: &AssetStore, vx: f32, vy: f32) {
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
+            return;
+        }
+        self.unit.vx = vx.clamp(-860.0, 860.0);
+        self.unit.vy = vy.clamp(-860.0, 860.0);
+        self.unit.phase = PetPhase::PinballBounce;
+        self.unit.phase_t = 0.0;
+        self.unit.bounce_count = 0;
+        self.unit.squash_t = 1.0;
+        self.unit.facing_left = self.unit.vx < 0.0;
+        let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
+        if let Some(m) = assets.chars.get(ci) {
+            self.spawn_fx(ux, uy - 20.0, 8, FxKind::Star, m.elem.color(), 1.0);
+        }
+    }
+
+    pub fn launch_random_pinball(&mut self, assets: &AssetStore) {
+        let mut dir = if self.rand_u32() % 2 == 0 { 1.0 } else { -1.0 };
+        if self.unit.x < self.stage_w * 0.22 {
+            dir = 1.0;
+        } else if self.unit.x > self.stage_w * 0.78 {
+            dir = -1.0;
+        }
+        let vx = dir * self.randf(260.0, 520.0);
+        let vy = -self.randf(460.0, 680.0);
+        self.launch_unit(assets, vx, vy);
+    }
+
+    pub fn begin_drag_aim(&mut self, px: f32, py: f32) {
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
+            return;
+        }
+        self.drag_active = true;
+        self.drag_origin = (self.unit.x, self.unit.y - 18.0);
+        self.drag_curr = (px, py);
+        self.unit.phase = PetPhase::DragAim;
+        self.unit.vx = 0.0;
+        self.unit.vy = 0.0;
+    }
+
+    pub fn update_drag_aim(&mut self, px: f32, py: f32) {
+        if !self.drag_active {
+            return;
+        }
+        self.drag_curr = (px, py);
+        let dx = self.drag_origin.0 - px;
+        if dx.abs() > 4.0 {
+            self.unit.facing_left = dx < 0.0;
+        }
+    }
+
+    pub fn release_drag_aim(&mut self, assets: &AssetStore) {
+        if !self.drag_active {
+            return;
+        }
+        self.drag_active = false;
+        let dx = self.drag_origin.0 - self.drag_curr.0;
+        let dy = self.drag_origin.1 - self.drag_curr.1;
+        let pull = dx.hypot(dy);
+        if pull < 10.0 {
+            self.unit.phase = PetPhase::Idle;
+            self.poke_unit(assets);
+            return;
+        }
+        let power = (pull * 7.6).min(820.0);
+        self.launch_unit(assets, (dx / pull) * power, (dy / pull) * power);
+    }
+
+    pub fn play_special(&mut self, assets: &AssetStore) -> bool {
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
+            return false;
+        }
+        let ci = self.unit.char_idx;
+        let Some(m) = assets.chars.get(ci) else {
+            return false;
+        };
+        let fl = self.floor_y();
+        self.unit.phase = if m.has_special {
+            PetPhase::SpecialLand
+        } else {
+            PetPhase::SkillReady
+        };
+        self.unit.phase_t = 0.0;
+        self.unit.vx = 0.0;
+        self.unit.vy = 0.0;
+        self.unit.x = self.unit.x.clamp(128.0, self.stage_w - 128.0);
+        self.unit.y = self.unit.y.clamp(152.0, fl);
+        let (ux, uy) = (self.unit.x, self.unit.y);
+
+        // Clear any active dialogue bubble so skill演出 and dialogue never stack together.
+        self.speech.t = 0.0;
+        self.speech.text.clear();
+
+        // Skill name banner temporarily disabled; uncomment to re-enable.
+        /*
+        self.ribbon = SkillRibbon {
+            text: format!("[{}] ★ {}", m.elem.name_jp(), m.skill_jp),
+            elem: Some(m.elem),
+            t: 2.8,
+        };
+        */
+        self.spawn_fx(ux, uy - 36.0, 10, FxKind::Spark, m.elem.color(), 1.2);
+        self.spawn_fx(
+            ux,
+            uy - 42.0,
+            6,
+            FxKind::Star,
+            Color::from_rgba8(255, 224, 96, 255),
+            1.1,
+        );
+        true
+    }
+
+    pub fn play_skill_ready(&mut self, assets: &AssetStore) {
+        let top_y = self.top_roam_y();
+        let fl_y = self.floor_y();
+        self.unit.phase = PetPhase::SkillReady;
+        self.unit.phase_t = 0.0;
+        self.unit.vx = 0.0;
+        self.unit.vy = 0.0;
+        self.unit.y = self.unit.y.clamp(top_y, fl_y);
+        let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
+        if let Some(m) = assets.chars.get(ci) {
+            self.spawn_fx(ux, uy - 30.0, 8, FxKind::Spark, m.elem.color(), 0.9);
+        }
+    }
+
+    pub fn toggle_auto_rotate(&mut self) {
+        self.auto_rotate = !self.auto_rotate;
+        self.rotate_timer = AUTO_ROTATE_INTERVAL;
+    }
+
+    pub fn set_char(&mut self, assets: &AssetStore, char_idx: usize) {
+        if assets.chars.is_empty() {
+            return;
+        }
+        let idx = char_idx % assets.chars.len();
+        let top_y = self.top_roam_y();
+        let fl_y = self.floor_y();
+        self.unit.char_idx = idx;
+        self.unit.home_cursor = 0;
+        self.rotate_timer = AUTO_ROTATE_INTERVAL;
+        self.unit.squash_t = 1.0;
+        self.unit.phase = PetPhase::Cheer;
+        self.unit.phase_t = 0.0;
+        self.unit.ai_timer = 1.1;
+        self.unit.y = self.unit.y.clamp(top_y, fl_y);
+        self.unit.vx = 0.0;
+        self.unit.vy = 0.0;
+        let (ux, uy) = (self.unit.x, self.unit.y);
+        if let Some(m) = assets.chars.get(idx) {
+            self.spawn_fx(ux, uy - 30.0, 8, FxKind::Spark, m.elem.color(), 0.9);
+        }
+        self.speak_line(assets, true);
+    }
+
+    pub fn step_char(&mut self, assets: &AssetStore, delta: i32, filter: i32) {
+        let mut list = assets.filter(filter, &self.favs, "");
+        if list.is_empty() {
+            list = assets.filter(-1, &self.favs, "");
+        }
+        if list.is_empty() {
+            return;
+        }
+        let cur = self.unit.char_idx;
+        let pos = list.iter().position(|&c| c == cur).unwrap_or(0) as i32;
+        let n = list.len() as i32;
+        let next = ((pos + delta) % n + n) as usize % list.len();
+        self.set_char(assets, list[next]);
+    }
+
+    pub fn roll_random_char(&mut self, assets: &AssetStore, filter: i32) {
+        let mut list = assets.filter(filter, &self.favs, "");
+        if list.is_empty() {
+            list = assets.filter(-1, &self.favs, "");
+        }
+        if list.is_empty() {
+            return;
+        }
+        let mut pick = list[self.rand_u32() as usize % list.len()];
+        if list.len() > 1 && pick == self.unit.char_idx {
+            pick = list[self.rand_u32() as usize % list.len()];
+        }
+        self.set_char(assets, pick);
+    }
+
+    pub fn toggle_favorite(&mut self, char_idx: usize) {
+        if let Some(f) = self.favs.get_mut(char_idx) {
+            *f = !*f;
+        }
+    }
+
+    pub fn needs_fast_tick(&self) -> bool {
+        !self.particles.is_empty()
+            || self.drag_active
+            || self.ribbon.t > 0.0
+            || self.unit.phase != PetPhase::Idle
+            || self.unit.squash_t > 0.0
+    }
+
+    /// Returns true if any visual state changed during this step (allows 0% idle CPU when false).
+    /// When `hold_for_hover` is true, autonomous strolling pauses so the hover dock never runs away.
+    pub fn step(&mut self, assets: &AssetStore, dt: f32, hold_for_hover: bool) -> bool {
+        // Use wall_dt for slow real-time timers so 120ms idle ticks stay accurate to wall clock.
+        let wall_dt = dt.clamp(0.0, 0.5);
+        let dt = dt.clamp(0.0, 0.05);
+        self.clock_t += dt;
+        let mut visual_changed = !self.particles.is_empty()
+            || self.unit.phase != PetPhase::Idle
+            || self.unit.squash_t > 0.0
+            || self.drag_active;
+
+        if self.speech.t > 0.0 {
+            let was_fading = self.speech.t < 0.40
+                || (self.speech.max_t - self.speech.t) < 0.16;
+            self.speech.t = (self.speech.t - dt).max(0.0);
+            if self.speech.t == 0.0 {
+                self.speech.text.clear();
+                visual_changed = true;
+            } else if was_fading || self.speech.t < 0.40 {
+                visual_changed = true;
+            }
+        }
+        if self.ribbon.t > 0.0 {
+            self.ribbon.t = (self.ribbon.t - dt).max(0.0);
+            visual_changed = true;
+        }
+
+        if self.auto_roam {
+            self.idle_chatter_t -= wall_dt;
+            if self.idle_chatter_t <= 0.0 {
+                self.idle_chatter_t = self.randf(20.0, 36.0);
+                if self.speech.t <= 0.0
+                    && matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll)
+                {
+                    self.speak_line(assets, false);
+                    visual_changed = true;
+                }
+            }
+        }
+
+        if self.auto_rotate {
+            self.rotate_timer = (self.rotate_timer - wall_dt).max(0.0);
+            if self.rotate_timer <= 0.0
+                && !hold_for_hover
+                && matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll)
+                && self.ribbon.t <= 0.0
+            {
+                self.rotate_timer = AUTO_ROTATE_INTERVAL;
+                let mut list = assets.filter(self.rotate_filter, &self.favs, "");
+                if list.is_empty() {
+                    list = assets.filter(-1, &self.favs, "");
+                }
+                if list.len() > 1 {
+                    let pos = list
+                        .iter()
+                        .position(|&c| c == self.unit.char_idx)
+                        .unwrap_or(0);
+                    let next = list[(pos + 1) % list.len()];
+                    if next != self.unit.char_idx {
+                        self.set_char(assets, next);
+                        visual_changed = true;
+                    }
+                }
+            }
+        }
+
+        self.particles.retain_mut(|pt| {
+            pt.life -= dt;
+            if pt.life <= 0.0 {
+                return false;
+            }
+            pt.x += pt.vx * dt;
+            pt.y += pt.vy * dt;
+            pt.vy += 95.0 * dt;
+            true
+        });
+
+        let fl_y = self.floor_y();
+        self.unit.phase_t += dt;
+        self.unit.trail_cd = (self.unit.trail_cd - dt).max(0.0);
+        self.unit.squash_t = (self.unit.squash_t - dt * 4.5).max(0.0);
+
+        let ph = self.unit.phase;
+        if matches!(
+            ph,
+            PetPhase::SkillReady | PetPhase::SpecialLand | PetPhase::SpecialPose
+        ) {
+            let done = if assets.active_sprite.loaded_idx == Some(self.unit.char_idx) {
+                let seq_id = Self::seq_for_unit(&self.unit) as usize;
+                assets.active_sprite.seqs[seq_id].sample(self.unit.phase_t).1
+            } else {
+                self.unit.phase_t >= 0.55
+            };
+            if done {
+                if ph == PetPhase::SpecialLand {
+                    self.unit.phase = PetPhase::SpecialPose;
+                    self.unit.phase_t = 0.0;
+                } else {
+                    let wait = self.randf(0.8, 1.8);
+                    self.unit.phase = PetPhase::Idle;
+                    self.unit.phase_t = 0.0;
+                    self.unit.y = self.unit.y.clamp(self.top_roam_y(), fl_y);
+                    self.unit.ai_timer = wait;
+                }
+            }
+            return true;
+        }
+
+        if ph == PetPhase::DragAim {
+            return true;
+        }
+
+        if ph == PetPhase::Cheer {
+            self.unit.ai_timer -= dt;
+            if self.unit.ai_timer <= 0.0 {
+                let wait = self.randf(0.7, 1.7);
+                self.unit.phase = PetPhase::Idle;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = wait;
+            }
+            return true;
+        }
+
+        if ph == PetPhase::PinballBounce {
+            let ec = assets
+                .chars
+                .get(self.unit.char_idx)
+                .map(|m| m.elem.color())
+                .unwrap_or(Element::Fire.color());
+            let br = assets.active_sprite.unit_body_r * (SPRITE_SCALE * 0.78);
+
+            let u = &mut self.unit;
+            u.vy += 420.0 * dt;
+            u.vx *= 0.995f32.powf(dt * 60.0);
+            u.x += u.vx * dt;
+            u.y += u.vy * dt;
+            if u.vx.abs() > 8.0 {
+                u.facing_left = u.vx < 0.0;
+            }
+
+            let spd = u.vx.hypot(u.vy);
+            let trail_ready = u.trail_cd <= 0.0 && spd > 150.0;
+            if trail_ready {
+                u.trail_cd = 0.05;
+            }
+            let mut wall_hit: Option<(f32, f32)> = None;
+            if u.x < br + 20.0 {
+                u.x = br + 20.0;
+                u.vx = u.vx.abs() * 0.86;
+                u.bounce_count += 1;
+                u.squash_t = 0.85;
+                wall_hit = Some((u.x - br * 0.4, u.y - 14.0));
+            } else if u.x > self.stage_w - br - 20.0 {
+                u.x = self.stage_w - br - 20.0;
+                u.vx = -u.vx.abs() * 0.86;
+                u.bounce_count += 1;
+                u.squash_t = 0.85;
+                wall_hit = Some((u.x + br * 0.4, u.y - 14.0));
+            }
+            if u.y < br + 44.0 {
+                u.y = br + 44.0;
+                u.vy = u.vy.abs() * 0.84;
+                u.bounce_count += 1;
+                u.squash_t = 0.85;
+                wall_hit = Some((u.x, u.y - br * 0.4));
+            }
+
+            let mut floor_spark = false;
+            let mut landed_skill_ready = false;
+            if u.y >= fl_y {
+                u.y = fl_y;
+                u.squash_t = 1.0;
+                if u.vy.abs() > 145.0 {
+                    u.vy = -u.vy.abs() * 0.68;
+                    u.vx *= 0.86;
+                    u.bounce_count += 1;
+                    floor_spark = true;
+                } else {
+                    u.vy = 0.0;
+                    u.vx = 0.0;
+                    if u.bounce_count >= 5 {
+                        u.phase = PetPhase::SkillReady;
+                        u.phase_t = 0.0;
+                        landed_skill_ready = true;
+                    } else if u.bounce_count >= 2 {
+                        u.phase = PetPhase::Cheer;
+                        u.phase_t = 0.0;
+                        u.ai_timer = 0.95;
+                    } else {
+                        u.phase = PetPhase::Idle;
+                        u.phase_t = 0.0;
+                        u.ai_timer = 1.0;
+                    }
+                    u.bounce_count = 0;
+                }
+            }
+            let (ux, uy) = (u.x, u.y);
+            if trail_ready {
+                self.spawn_fx(ux, uy - 16.0, 1, FxKind::Orb, ec, 0.25);
+            }
+            if let Some((wx, wy)) = wall_hit {
+                self.spawn_fx(wx, wy, 4, FxKind::Spark, ec, 0.7);
+            }
+            if floor_spark {
+                self.spawn_fx(ux, fl_y - 4.0, 3, FxKind::Spark, ec, 0.55);
+            }
+            if landed_skill_ready {
+                self.spawn_fx(ux, uy - 26.0, 8, FxKind::Star, ec, 0.9);
+            }
+            return true;
+        }
+
+        if !self.auto_roam || hold_for_hover {
+            if self.unit.phase == PetPhase::Stroll {
+                self.unit.phase = PetPhase::Idle;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = 0.7;
+                visual_changed = true;
+            }
+            return visual_changed;
+        }
+
+        self.unit.ai_timer -= dt;
+        let top_y = self.top_roam_y();
+        if ph == PetPhase::Idle && self.unit.ai_timer <= 0.0 {
+            let roll = self.rand_u32() % 11;
+            if roll <= 1 {
+                self.launch_random_pinball(assets);
+            } else if roll == 2 {
+                self.play_skill_ready(assets);
+            } else {
+                // Free 2D roaming across the whole desktop (up/down/left/right/diagonal).
+                let margin_x = 42.0f32.min(self.stage_w * 0.25);
+                let tx = self.randf(margin_x, (self.stage_w - margin_x).max(margin_x + 1.0));
+                let ty = self.randf(top_y, fl_y.max(top_y + 1.0));
+                let dx = tx - self.unit.x;
+                let dy = ty - self.unit.y;
+                let dist = dx.hypot(dy).max(1.0);
+                let spd = self.randf(78.0, 112.0);
+                let dur = (dist / spd).clamp(1.2, 4.4);
+                let vx = (dx / dist) * spd;
+                let vy = (dy / dist) * spd;
+                self.unit.phase = PetPhase::Stroll;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = dur;
+                self.unit.stroll_vx = vx;
+                self.unit.stroll_vy = vy;
+                if vx.abs() > 6.0 {
+                    self.unit.facing_left = vx < 0.0;
+                }
+            }
+            visual_changed = true;
+        } else if ph == PetPhase::Stroll {
+            let u = &mut self.unit;
+            u.x += u.stroll_vx * dt;
+            u.y += u.stroll_vy * dt;
+            if u.x < 56.0 {
+                u.x = 56.0;
+                u.stroll_vx = u.stroll_vx.abs();
+                u.facing_left = false;
+            } else if u.x > self.stage_w - 56.0 {
+                u.x = self.stage_w - 56.0;
+                u.stroll_vx = -u.stroll_vx.abs();
+                u.facing_left = true;
+            }
+            if u.y < top_y {
+                u.y = top_y;
+                u.stroll_vy = u.stroll_vy.abs();
+            } else if u.y > fl_y {
+                u.y = fl_y;
+                u.stroll_vy = -u.stroll_vy.abs();
+            }
+            if u.ai_timer <= 0.0 {
+                let wait = self.randf(0.7, 2.0);
+                self.unit.phase = PetPhase::Idle;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = wait;
+            }
+            visual_changed = true;
+        }
+        visual_changed
+    }
+
+    pub fn default_state_path() -> PathBuf {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("worldflipper-rs").join("state.json");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("worldflipper-rs")
+                .join("state.json");
+        }
+        PathBuf::from("worldflipper-rs-state.json")
+    }
+
+    pub fn save_state(&self, assets: &AssetStore, path: &Path) -> bool {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let st = SavedState {
+            char_dev: assets
+                .chars
+                .get(self.unit.char_idx)
+                .map(|m| m.devname.clone())
+                .unwrap_or_default(),
+            auto_roam: self.auto_roam,
+            auto_rotate: self.auto_rotate,
+            fullscreen_mode: self.fullscreen_mode,
+            theme_mode: if self.theme_dark { 1 } else { 0 },
+            favs: self
+                .favs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &on)| {
+                    if on {
+                        assets.chars.get(i).map(|m| m.devname.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        };
+        serde_json::to_string_pretty(&st)
+            .ok()
+            .and_then(|s| fs::write(path, s).ok())
+            .is_some()
+    }
+
+    pub fn load_state(&mut self, assets: &AssetStore, path: &Path) -> bool {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(st) = serde_json::from_str::<SavedState>(&raw) else {
+            return false;
+        };
+        if let Some(idx) = assets.find_by_dev(&st.char_dev) {
+            self.unit.char_idx = idx;
+        }
+        self.auto_roam = st.auto_roam;
+        self.auto_rotate = st.auto_rotate;
+        self.rotate_timer = AUTO_ROTATE_INTERVAL;
+        self.fullscreen_mode = st.fullscreen_mode;
+        self.theme_dark = st.theme_mode != 0;
+        self.favs.fill(false);
+        for dev in &st.favs {
+            if let Some(idx) = assets.find_by_dev(dev) {
+                if let Some(f) = self.favs.get_mut(idx) {
+                    *f = true;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::SeqKind;
+
+    #[test]
+    fn catalog_and_pet_lifecycle() {
+        let mut assets = AssetStore::load(Path::new("assets")).expect("load catalog");
+        assert_eq!(assets.chars.len(), 234);
+        let clarisse = assets.find_by_dev("clarisse").expect("clarisse");
+        assert_eq!(assets.chars[clarisse].elem, Element::Fire);
+        assert!(assets.chars[clarisse].has_special);
+        assert!(!assets.chars[clarisse].curated_lines.is_empty());
+        assert!(assets.chars[clarisse]
+            .curated_lines
+            .iter()
+            .all(|s| s.chars().count() <= 45));
+
+        let mut g = PetEngine::new(&assets, 1280.0, 720.0);
+        g.auto_roam = false;
+        assert!(assets.ensure_unit(g.unit.char_idx));
+        assert_eq!(
+            assets.active_sprite.seqs[UnitSeq::SpecialLand as usize].kind,
+            SeqKind::Pass
+        );
+        assert_eq!(
+            assets.active_sprite.seqs[UnitSeq::SpecialPose as usize].kind,
+            SeqKind::Once
+        );
+
+        // Special performance: clears dialogue; skill name banner is currently commented out.
+        assert!(g.play_special(&assets));
+        assert_eq!(g.unit.phase, PetPhase::SpecialLand);
+        assert!(g.speech.text.is_empty() && g.speech.t == 0.0);
+        // assert!(g.ribbon.t > 0.0);
+        assert_eq!(g.ribbon.t, 0.0);
+        let mut saw_pose = false;
+        for _ in 0..400 {
+            if g.unit.phase == PetPhase::Idle {
+                break;
+            }
+            g.step(&assets, 0.02, false);
+            if g.unit.phase == PetPhase::SpecialPose {
+                saw_pose = true;
+            }
+        }
+        assert!(saw_pose);
+        assert_eq!(g.unit.phase, PetPhase::Idle);
+
+        // Pinball edge bounce
+        g.unit.x = 40.0;
+        g.unit.y = 300.0;
+        g.launch_unit(&assets, -500.0, -300.0);
+        for _ in 0..10 {
+            g.step(&assets, 0.02, false);
+        }
+        assert!(g.unit.vx > 0.0);
+
+        // 2D Roaming: verify autonomous stroll moves in both X and Y
+        g.auto_roam = true;
+        g.unit.phase = PetPhase::Idle;
+        g.unit.ai_timer = 0.0;
+        let (sx, sy) = (g.unit.x, g.unit.y);
+        let mut moved_y = false;
+        for _ in 0..80 {
+            g.step(&assets, 0.03, false);
+            if (g.unit.y - sy).abs() > 10.0 {
+                moved_y = true;
+                break;
+            }
+        }
+        assert!(moved_y && (g.unit.x - sx).abs() > 1.0);
+
+        // Auto-rotate: switches cleanly when idle & persists in state JSON
+        let fox = assets.find_by_dev("fox_oracle").expect("fox_oracle");
+        g.set_char(&assets, fox);
+        g.toggle_auto_rotate();
+        assert!(g.auto_rotate);
+        g.unit.phase = PetPhase::Idle;
+        g.ribbon.t = 0.0;
+        g.rotate_timer = 0.05;
+        assert!(g.step(&assets, 0.1, false));
+        assert_ne!(g.unit.char_idx, fox);
+
+        // State JSON roundtrip
+        g.set_char(&assets, fox);
+        g.toggle_favorite(fox);
+        let tmp = PathBuf::from("/tmp/wf_rs_solo_state.json");
+        assert!(g.save_state(&assets, &tmp));
+        let mut g2 = PetEngine::new(&assets, 1280.0, 720.0);
+        assert!(g2.load_state(&assets, &tmp));
+        assert_eq!(g2.unit.char_idx, fox);
+        assert!(g2.auto_rotate);
+        assert!(g2.favs[fox]);
+        let _ = fs::remove_file(&tmp);
+    }
+}

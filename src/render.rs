@@ -1,0 +1,1686 @@
+use crate::assets::{AssetStore, Element, Frame, THUMB_CELL, THUMB_COLS};
+use crate::pet::{FxKind, Particle, PetEngine, PetPhase, SPRITE_SCALE};
+use cosmic_text::{
+    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
+    Wrap,
+};
+use std::collections::HashMap;
+use tiny_skia::{
+    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Rect, Stroke, Transform,
+};
+
+pub const DOCK_W: f32 = 240.0;
+pub const DOCK_H: f32 = 28.0;
+pub const PICKER_W: f32 = 312.0;
+pub const PICKER_H: f32 = 84.0;
+pub const PICKER_PAGE_SIZE: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockBtn {
+    Prev = 0,
+    Char = 1,
+    Next = 2,
+    Special = 3,
+    Launch = 4,
+    AutoRotate = 5,
+    Theme = 6,
+    Quit = 7,
+}
+
+pub const DOCK_BTN_COUNT: usize = 8;
+
+pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
+    DockBtn::Prev,
+    DockBtn::Char,
+    DockBtn::Next,
+    DockBtn::Special,
+    DockBtn::Launch,
+    DockBtn::AutoRotate,
+    DockBtn::Theme,
+    DockBtn::Quit,
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct LogicalRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl LogicalRect {
+    pub fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+
+    pub fn center(self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+
+    pub fn expanded(self, pad: f32) -> Self {
+        Self {
+            x: self.x - pad,
+            y: self.y - pad,
+            w: self.w + pad * 2.0,
+            h: self.h + pad * 2.0,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct UiState {
+    pub hovered: bool,
+    pub dock_alpha: f32,
+    pub hovered_dock: Option<DockBtn>,
+    pub picker_open: bool,
+    pub picker_filter: i32, // -1 = all, -2 = fav, 0..5 = element
+    pub picker_page: usize,
+    pub picker_hover_cell: Option<usize>,
+    pub picker_search: String,
+}
+
+impl UiState {
+    pub fn new() -> Self {
+        Self {
+            picker_filter: -1,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Theme {
+    bg: Color,
+    card: Color,
+    card_hover: Color,
+    border: Color,
+    fg: Color,
+    muted: Color,
+    accent: Color,
+    shadow: Color,
+}
+
+fn make_theme(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            bg: Color::from_rgba8(42, 47, 58, 240),
+            card: Color::from_rgba8(54, 60, 74, 232),
+            card_hover: Color::from_rgba8(66, 74, 92, 244),
+            border: Color::from_rgba8(76, 86, 106, 225),
+            fg: Color::from_rgba8(236, 239, 244, 255),
+            muted: Color::from_rgba8(156, 166, 184, 255),
+            accent: Color::from_rgba8(136, 178, 242, 255),
+            shadow: Color::from_rgba8(8, 11, 18, 66),
+        }
+    } else {
+        Theme {
+            bg: Color::from_rgba8(244, 246, 250, 242),
+            card: Color::from_rgba8(235, 239, 246, 236),
+            card_hover: Color::from_rgba8(223, 229, 240, 246),
+            border: Color::from_rgba8(198, 207, 222, 225),
+            fg: Color::from_rgba8(38, 44, 58, 255),
+            muted: Color::from_rgba8(102, 114, 134, 255),
+            accent: Color::from_rgba8(86, 128, 212, 255),
+            shadow: Color::from_rgba8(14, 20, 34, 34),
+        }
+    }
+}
+
+fn with_alpha(c: Color, mult: f32) -> Color {
+    Color::from_rgba(c.red(), c.green(), c.blue(), (c.alpha() * mult).clamp(0.0, 1.0))
+        .unwrap_or(c)
+}
+
+fn paint_solid(c: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(c);
+    p.anti_alias = true;
+    p
+}
+
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = r * 0.5522848;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<Path> {
+    let kx = rx * 0.5522848;
+    let ky = ry * 0.5522848;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, cy - ry);
+    pb.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+    pb.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+    pb.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+    pb.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+    pb.close();
+    pb.finish()
+}
+
+fn fill_rrect(pm: &mut Pixmap, r: LogicalRect, rad: f32, c: Color, xf: Transform) {
+    if let Some(path) = rounded_rect_path(r.x, r.y, r.w, r.h, rad) {
+        pm.fill_path(&path, &paint_solid(c), FillRule::Winding, xf, None);
+    }
+}
+
+fn stroke_rrect(pm: &mut Pixmap, r: LogicalRect, rad: f32, width: f32, c: Color, xf: Transform) {
+    if let Some(path) = rounded_rect_path(r.x, r.y, r.w, r.h, rad) {
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pm.stroke_path(&path, &paint_solid(c), &stroke, xf, None);
+    }
+}
+
+fn crop_sub_pixmap(src: &Pixmap, x: i32, y: i32, w: i32, h: i32) -> Option<Pixmap> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let sw = src.width() as i32;
+    let sh = src.height() as i32;
+    let x0 = x.clamp(0, sw);
+    let y0 = y.clamp(0, sh);
+    let x1 = (x + w).clamp(0, sw);
+    let y1 = (y + h).clamp(0, sh);
+    let cw = (x1 - x0) as u32;
+    let ch = (y1 - y0) as u32;
+    if cw == 0 || ch == 0 {
+        return None;
+    }
+    let mut sub = Pixmap::new(cw, ch)?;
+    let sdata = src.data();
+    let ddata = sub.data_mut();
+    let row_bytes = (cw as usize) * 4;
+    for row in 0..ch as usize {
+        let s_off = (((y0 as usize) + row) * (sw as usize) + (x0 as usize)) * 4;
+        let d_off = row * row_bytes;
+        ddata[d_off..d_off + row_bytes].copy_from_slice(&sdata[s_off..s_off + row_bytes]);
+    }
+    Some(sub)
+}
+
+/// Un-rotate a 90 deg CW atlas crop into upright orientation before pixel-art HD upscaling.
+fn unrotate_ccw_90(src: &Pixmap) -> Option<Pixmap> {
+    let sw = src.width() as usize;
+    let sh = src.height() as usize;
+    let mut dst = Pixmap::new(sh as u32, sw as u32)?;
+    let s = src.data();
+    let d = dst.data_mut();
+    for r in 0..sh {
+        for c in 0..sw {
+            let si = (r * sw + c) * 4;
+            let dr = sw - 1 - c;
+            let dc = r;
+            let di = (dr * sh + dc) * 4;
+            d[di..di + 4].copy_from_slice(&s[si..si + 4]);
+        }
+    }
+    Some(dst)
+}
+
+fn draw_pixel_bitmap(
+    pm: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    px: f32,
+    rows: &[&str],
+    col: Color,
+    xf: Transform,
+) {
+    let nr = rows.len() as f32;
+    let nc = rows.first().map(|r| r.len()).unwrap_or(0) as f32;
+    let ox = (cx - nc * px * 0.5).round();
+    let oy = (cy - nr * px * 0.5).round();
+    let mut paint = Paint::default();
+    paint.set_color(col);
+    paint.anti_alias = false;
+    for (y, row) in rows.iter().enumerate() {
+        for (x, ch) in row.bytes().enumerate() {
+            if ch == b'#' {
+                if let Some(rect) = Rect::from_xywh(ox + x as f32 * px, oy + y as f32 * px, px, px)
+                {
+                    pm.fill_rect(rect, &paint, xf, None);
+                }
+            }
+        }
+    }
+}
+
+fn draw_pixel_particle(pm: &mut Pixmap, pt: &Particle, xf: Transform) {
+    const SPARK: [&str; 5] = ["..#..", "..#..", "#####", "..#..", "..#.."];
+    const STAR: [&str; 5] = ["..#..", ".###.", "#####", ".#.#.", "#...#"];
+    const ORB: [&str; 5] = [".###.", "#####", "#####", "#####", ".###."];
+
+    let t = pt.life / pt.max_life.max(0.01);
+    let al = if t < 0.3 { t / 0.3 } else { 1.0 };
+    let col = with_alpha(pt.color, al);
+    let rows: &[&str] = match pt.kind {
+        FxKind::Star => &STAR,
+        FxKind::Orb => &ORB,
+        FxKind::Spark => &SPARK,
+    };
+    draw_pixel_bitmap(pm, pt.x, pt.y, pt.px, rows, col, xf);
+}
+
+fn special_draw_scale(f: &Frame, base_scale: f32, stage_h: f32, cy_inout: &mut f32) -> f32 {
+    let fw = if f.rot { f.h } else { f.w } as f32;
+    let fh = if f.rot { f.w } else { f.h } as f32;
+    let max_dim = fw.max(fh);
+    let mut sc = base_scale;
+    if max_dim > 54.0 {
+        // Keep compact preview boxes tidy while letting full desktop specials shine generously.
+        let cap = if stage_h >= 500.0 {
+            (stage_h * 0.42).min(300.0)
+        } else {
+            (stage_h * 0.48).min(188.0)
+        };
+        sc = base_scale.min(cap / max_dim);
+    }
+    let bottom = *cy_inout + (f.oy as f32 + fh) * sc;
+    if bottom > stage_h - 24.0 {
+        *cy_inout -= bottom - (stage_h - 24.0);
+    }
+    let top = *cy_inout + f.oy as f32 * sc;
+    if top < 44.0 {
+        *cy_inout += 44.0 - top;
+    }
+    sc
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct TextKey {
+    text: String,
+    font_px_10: u32,
+    bold: bool,
+    max_w_px: u32,
+}
+
+struct CachedText {
+    buf: Buffer,
+    w_px: f32,
+    h_px: f32,
+}
+
+#[derive(PartialEq, Eq)]
+struct FrameCacheKey {
+    char_idx: usize,
+    sheet: u8,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    rot: bool,
+}
+
+pub struct Renderer {
+    font_sys: FontSystem,
+    swash: SwashCache,
+    text_cache: HashMap<TextKey, CachedText>,
+    frame_cache: Option<(FrameCacheKey, Pixmap)>,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self {
+            font_sys: FontSystem::new(),
+            swash: SwashCache::new(),
+            text_cache: HashMap::new(),
+            frame_cache: None,
+        }
+    }
+
+    fn get_or_shape_text(
+        &mut self,
+        text: &str,
+        font_px: f32,
+        line_h: f32,
+        bold: bool,
+        max_w: Option<f32>,
+    ) -> (f32, f32, TextKey) {
+        let key = TextKey {
+            text: text.to_string(),
+            font_px_10: (font_px * 10.0).round() as u32,
+            bold,
+            max_w_px: max_w.map(|v| v.round() as u32).unwrap_or(0),
+        };
+        if let Some(hit) = self.text_cache.get(&key) {
+            return (hit.w_px, hit.h_px, key);
+        }
+        if self.text_cache.len() >= 48 {
+            self.text_cache.clear();
+        }
+        let mut buf = Buffer::new(&mut self.font_sys, Metrics::new(font_px, line_h));
+        buf.set_wrap(
+            &mut self.font_sys,
+            if max_w.is_some() {
+                Wrap::WordOrGlyph
+            } else {
+                Wrap::None
+            },
+        );
+        buf.set_size(&mut self.font_sys, max_w, None);
+        let attrs = Attrs::new()
+            .family(Family::SansSerif)
+            .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
+        buf.set_text(&mut self.font_sys, text, attrs, Shaping::Advanced);
+        buf.shape_until_scroll(&mut self.font_sys, false);
+
+        let mut w = 0.0f32;
+        let mut lines = 0usize;
+        for run in buf.layout_runs() {
+            w = w.max(run.line_w);
+            lines += 1;
+        }
+        let h = (lines.max(1) as f32) * line_h;
+        self.text_cache.insert(
+            TextKey {
+                text: key.text.clone(),
+                font_px_10: key.font_px_10,
+                bold: key.bold,
+                max_w_px: key.max_w_px,
+            },
+            CachedText {
+                buf,
+                w_px: w,
+                h_px: h,
+            },
+        );
+        (w, h, key)
+    }
+
+    fn draw_cached_text(
+        &mut self,
+        pm: &mut Pixmap,
+        key: &TextKey,
+        ox: f32,
+        oy: f32,
+        col: Color,
+        dpr: f32,
+        clip_x_max: Option<f32>,
+    ) {
+        let Some(entry) = self.text_cache.get(key) else {
+            return;
+        };
+        let pm_w = pm.width() as i32;
+        let pm_h = pm.height() as i32;
+        let data = pm.data_mut();
+        let src_r = col.red();
+        let src_g = col.green();
+        let src_b = col.blue();
+        let src_a = col.alpha();
+        let max_px_x = clip_x_max.map(|x| (x * dpr).round() as i32).unwrap_or(pm_w);
+
+        entry.buf.draw(
+            &mut self.font_sys,
+            &mut self.swash,
+            TextColor::rgba(255, 255, 255, 255),
+            |gx, gy, _w, _h, tc| {
+                let a = tc.a();
+                if a == 0 {
+                    return;
+                }
+                let px = (ox * dpr).round() as i32 + gx;
+                let py = (oy * dpr).round() as i32 + gy;
+                if px < 0 || py < 0 || px >= pm_w || py >= pm_h || px >= max_px_x {
+                    return;
+                }
+                let eff_a = (a as f32 / 255.0) * src_a;
+                if eff_a <= 0.001 {
+                    return;
+                }
+                let idx = ((py as usize) * (pm_w as usize) + (px as usize)) * 4;
+                let inv = 1.0 - eff_a;
+                let dr = data[idx] as f32 / 255.0;
+                let dg = data[idx + 1] as f32 / 255.0;
+                let db = data[idx + 2] as f32 / 255.0;
+                let da = data[idx + 3] as f32 / 255.0;
+                data[idx] = ((src_r * eff_a + dr * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                data[idx + 1] = ((src_g * eff_a + dg * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                data[idx + 2] = ((src_b * eff_a + db * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                data[idx + 3] = ((eff_a + da * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            },
+        );
+    }
+
+    fn draw_text_centered(
+        &mut self,
+        pm: &mut Pixmap,
+        text: &str,
+        r: LogicalRect,
+        pt: f32,
+        bold: bool,
+        col: Color,
+        dpr: f32,
+        tx: f32,
+        ty: f32,
+    ) {
+        let font_px = pt * dpr;
+        let line_h = (pt * 1.32) * dpr;
+        let (tw_px, th_px, key) = self.get_or_shape_text(text, font_px, line_h, bold, None);
+        let tw = tw_px / dpr;
+        let th = th_px / dpr;
+        let x = tx + r.x + (r.w - tw) * 0.5;
+        let y = ty + r.y + (r.h - th) * 0.5;
+        self.draw_cached_text(pm, &key, x, y, col, dpr, Some(tx + r.x + r.w - 2.0));
+    }
+
+    fn draw_pixel_sprite_frame(
+        &mut self,
+        dst: &mut Pixmap,
+        char_idx: usize,
+        std_pm: &Pixmap,
+        sp_pm: Option<&Pixmap>,
+        f: &Frame,
+        cx: f32,
+        cy: f32,
+        sx: f32,
+        sy: f32,
+        flip_x: bool,
+        rot_deg: f32,
+        dpr: f32,
+        offset: (f32, f32),
+    ) {
+        let src = if f.sheet == 1 {
+            sp_pm.unwrap_or(std_pm)
+        } else {
+            std_pm
+        };
+        let fw = if f.rot { f.h } else { f.w };
+        let fh = if f.rot { f.w } else { f.h };
+        let is_large = fw.max(fh) > 54;
+
+        // Snap small sprites to exact integer physical pixels so 1.25x fractional scaling stays crisp.
+        let (phys_sx, phys_sy) = if is_large {
+            (sx * dpr, sy * dpr)
+        } else {
+            let k_base = (sx * dpr).round().max(1.0);
+            let ratio = if sx > 0.01 { sy / sx } else { 1.0 };
+            (k_base, (k_base * ratio).max(1.0))
+        };
+
+        let key = FrameCacheKey {
+            char_idx,
+            sheet: f.sheet,
+            x: f.x,
+            y: f.y,
+            w: f.w,
+            h: f.h,
+            rot: f.rot,
+        };
+        let cache_hit = self.frame_cache.as_ref().map(|(k, _)| k == &key).unwrap_or(false);
+        if !cache_hit {
+            let Some(crop) = crop_sub_pixmap(src, f.x, f.y, f.w, f.h) else {
+                return;
+            };
+            let upright = if f.rot {
+                match unrotate_ccw_90(&crop) {
+                    Some(u) => u,
+                    None => return,
+                }
+            } else {
+                crop
+            };
+            self.frame_cache = Some((key, upright));
+        }
+
+        let Some((_, raw_pm)) = &self.frame_cache else {
+            return;
+        };
+        let px_cx = ((cx + offset.0) * dpr).round();
+        let px_cy = ((cy + offset.1) * dpr).round();
+        let xf = Transform::from_translate(px_cx, px_cy)
+            .pre_rotate(rot_deg)
+            .pre_scale(if flip_x { -phys_sx } else { phys_sx }, phys_sy)
+            .pre_translate(f.ox as f32, f.oy as f32);
+
+        let paint = PixmapPaint {
+            quality: FilterQuality::Nearest,
+            ..PixmapPaint::default()
+        };
+        dst.draw_pixmap(0, 0, raw_pm.as_ref(), &paint, xf, None);
+    }
+
+    /* --- Shared Layout Rects --- */
+
+    pub fn dock_bar_rect(g: &PetEngine) -> LogicalRect {
+        let bx = (g.unit.x - DOCK_W * 0.5).clamp(10.0, (g.stage_w - DOCK_W - 10.0).max(10.0));
+        let by = (g.shadow_y() + 10.0).clamp(10.0, (g.stage_h - DOCK_H - 24.0).max(10.0));
+        LogicalRect {
+            x: bx,
+            y: by,
+            w: DOCK_W,
+            h: DOCK_H,
+        }
+    }
+
+    pub fn dock_btn_rects(g: &PetEngine) -> [LogicalRect; DOCK_BTN_COUNT] {
+        let bar = Self::dock_bar_rect(g);
+        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0, 22.0];
+        let mut out = [LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        }; DOCK_BTN_COUNT];
+        let mut cx = bar.x + 4.0;
+        let cy = bar.y + 3.0;
+        let bh = bar.h - 6.0;
+        for i in 0..DOCK_BTN_COUNT {
+            if i == DockBtn::Special as usize {
+                cx += 6.0;
+            }
+            out[i] = LogicalRect {
+                x: cx,
+                y: cy,
+                w: ws[i],
+                h: bh,
+            };
+            cx += ws[i] + 1.0;
+        }
+        out
+    }
+
+    pub fn hit_dock(g: &PetEngine, ui: &UiState, px: f32, py: f32) -> Option<DockBtn> {
+        if ui.dock_alpha < 0.2 && !ui.picker_open {
+            return None;
+        }
+        let rs = Self::dock_btn_rects(g);
+        for (i, r) in rs.iter().enumerate() {
+            if r.contains(px, py) {
+                return Some(ALL_DOCK_BTNS[i]);
+            }
+        }
+        None
+    }
+
+    pub fn dock_hint(assets: &AssetStore, g: &PetEngine, btn: DockBtn) -> String {
+        let m = assets.chars.get(g.unit.char_idx);
+        match btn {
+            DockBtn::Prev => "上一位 ★5 角色".into(),
+            DockBtn::Char => "展开 234 位 ★5 选人面板".into(),
+            DockBtn::Next => "下一位 ★5 角色".into(),
+            DockBtn::Special => m
+                .map(|c| format!("必杀技：{}", c.skill_jp))
+                .unwrap_or_else(|| "必杀演出".into()),
+            DockBtn::Launch => "桌面自由弹射".into(),
+            DockBtn::AutoRotate => if g.auto_rotate {
+                "自动轮播：开（每 30 秒换人）"
+            } else {
+                "自动轮播：关（每 30 秒换人）"
+            }
+            .into(),
+            DockBtn::Theme => if g.theme_dark {
+                "切换为浅色磨砂"
+            } else {
+                "切换为深色磨砂"
+            }
+            .into(),
+            DockBtn::Quit => "退出桌宠".into(),
+        }
+    }
+
+    pub fn picker_rect(g: &PetEngine) -> LogicalRect {
+        let bar = Self::dock_bar_rect(g);
+        let top_min = 56.0f32.min((g.stage_h - PICKER_H - 10.0).max(8.0));
+        // Prefer tucking below the dock, or beside the dock along the bottom edge,
+        // so switching characters never covers the pet or center desktop content.
+        if bar.y + bar.h + 6.0 + PICKER_H <= g.stage_h - 8.0 {
+            let px = (bar.x + bar.w * 0.5 - PICKER_W * 0.5)
+                .clamp(10.0, (g.stage_w - PICKER_W - 10.0).max(10.0));
+            return LogicalRect {
+                x: px,
+                y: bar.y + bar.h + 6.0,
+                w: PICKER_W,
+                h: PICKER_H,
+            };
+        }
+        if bar.x + bar.w + 8.0 + PICKER_W <= g.stage_w - 10.0 {
+            return LogicalRect {
+                x: bar.x + bar.w + 8.0,
+                y: (bar.y + bar.h - PICKER_H).clamp(top_min, (g.stage_h - PICKER_H - 8.0).max(top_min)),
+                w: PICKER_W,
+                h: PICKER_H,
+            };
+        }
+        if bar.x - 8.0 - PICKER_W >= 10.0 {
+            return LogicalRect {
+                x: bar.x - 8.0 - PICKER_W,
+                y: (bar.y + bar.h - PICKER_H).clamp(top_min, (g.stage_h - PICKER_H - 8.0).max(top_min)),
+                w: PICKER_W,
+                h: PICKER_H,
+            };
+        }
+        let px = (bar.x + bar.w * 0.5 - PICKER_W * 0.5)
+            .clamp(10.0, (g.stage_w - PICKER_W - 10.0).max(10.0));
+        let py = (bar.y - PICKER_H - 6.0).max(8.0);
+        LogicalRect {
+            x: px,
+            y: py,
+            w: PICKER_W,
+            h: PICKER_H,
+        }
+    }
+
+    pub fn picker_close_rect(g: &PetEngine) -> LogicalRect {
+        let p = Self::picker_rect(g);
+        LogicalRect {
+            x: p.x + p.w - 20.0,
+            y: p.y + 4.0,
+            w: 15.0,
+            h: 15.0,
+        }
+    }
+
+    pub fn picker_gacha_rect(g: &PetEngine) -> LogicalRect {
+        let p = Self::picker_rect(g);
+        LogicalRect {
+            x: p.x + p.w - 58.0,
+            y: p.y + 4.0,
+            w: 34.0,
+            h: 15.0,
+        }
+    }
+
+    pub fn picker_filter_rect(g: &PetEngine, idx: usize) -> LogicalRect {
+        let p = Self::picker_rect(g);
+        LogicalRect {
+            x: p.x + 8.0 + idx as f32 * 17.0,
+            y: p.y + 4.0,
+            w: 15.0,
+            h: 15.0,
+        }
+    }
+
+    pub fn picker_cell_rect(g: &PetEngine, slot: usize) -> LogicalRect {
+        let p = Self::picker_rect(g);
+        let cw = 48.0;
+        let ch = 52.0;
+        let gap = 4.0;
+        let start_x = p.x + 28.0;
+        LogicalRect {
+            x: start_x + (slot as f32) * (cw + gap),
+            y: p.y + 24.0,
+            w: cw,
+            h: ch,
+        }
+    }
+
+    pub fn picker_prev_rect(g: &PetEngine) -> LogicalRect {
+        let p = Self::picker_rect(g);
+        LogicalRect {
+            x: p.x + 6.0,
+            y: p.y + 24.0,
+            w: 18.0,
+            h: 52.0,
+        }
+    }
+
+    pub fn picker_next_rect(g: &PetEngine) -> LogicalRect {
+        let p = Self::picker_rect(g);
+        LogicalRect {
+            x: p.x + p.w - 24.0,
+            y: p.y + 24.0,
+            w: 18.0,
+            h: 52.0,
+        }
+    }
+
+    pub fn interactive_rects(&self, g: &PetEngine, ui: &UiState) -> Vec<LogicalRect> {
+        let mut regs = Vec::new();
+        let pad = 34.0 * (SPRITE_SCALE / 3.0);
+        let u = &g.unit;
+        let is_sp = matches!(u.phase, PetPhase::SpecialLand | PetPhase::SpecialPose);
+        let rw = if is_sp { 230.0 } else { pad * 2.3 };
+        let rh = if is_sp { 230.0 } else { pad * 2.6 };
+        let top = if is_sp { 125.0 } else { pad * 1.9 };
+        regs.push(LogicalRect {
+            x: u.x - rw * 0.5,
+            y: u.y - top,
+            w: rw,
+            h: rh,
+        });
+        if ui.dock_alpha > 0.04 || ui.picker_open {
+            let mut b = Self::dock_bar_rect(g);
+            b.y -= 10.0;
+            b.h += 34.0;
+            regs.push(b.expanded(6.0));
+        }
+        if ui.picker_open {
+            regs.push(Self::picker_rect(g).expanded(6.0));
+        }
+        if g.drag_active {
+            let x0 = g.drag_origin.0.min(g.drag_curr.0) - 60.0;
+            let y0 = g.drag_origin.1.min(g.drag_curr.1) - 60.0;
+            let x1 = g.drag_origin.0.max(g.drag_curr.0) + 60.0;
+            let y1 = g.drag_origin.1.max(g.drag_curr.1) + 60.0;
+            regs.push(LogicalRect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            });
+        }
+        regs
+    }
+
+    pub fn visual_bounds(&self, assets: &AssetStore, g: &PetEngine, ui: &UiState) -> LogicalRect {
+        let mut x0 = g.stage_w;
+        let mut y0 = g.stage_h;
+        let mut x1 = 0.0f32;
+        let mut y1 = 0.0f32;
+        let mut include = |r: LogicalRect| {
+            x0 = x0.min(r.x);
+            y0 = y0.min(r.y);
+            x1 = x1.max(r.x + r.w);
+            y1 = y1.max(r.y + r.h);
+        };
+        for r in self.interactive_rects(g, ui) {
+            include(r.expanded(18.0));
+        }
+        // Compute exact bounding box of the active sprite frame (handles huge special_pose frames cleanly!).
+        let u = &g.unit;
+        let sp = &assets.active_sprite;
+        if sp.loaded_idx == Some(u.char_idx) {
+            let seq_id = PetEngine::seq_for_unit(u) as usize;
+            let fr = sp.seqs[seq_id]
+                .sample(u.phase_t)
+                .0
+                .or_else(|| sp.seqs[0].sample(0.0).0);
+            if let Some(f) = fr {
+                let is_sp = matches!(u.phase, PetPhase::SpecialLand | PetPhase::SpecialPose);
+                let mut dy = u.y;
+                let sc = if is_sp {
+                    special_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy)
+                } else {
+                    SPRITE_SCALE * 1.15
+                };
+                let fw = if f.rot { f.h } else { f.w } as f32;
+                let fh = if f.rot { f.w } else { f.h } as f32;
+                let flip = !is_sp && u.facing_left;
+                let (lx, rx) = if flip {
+                    (-(f.ox as f32 + fw) * sc, -(f.ox as f32) * sc)
+                } else {
+                    ((f.ox as f32) * sc, (f.ox as f32 + fw) * sc)
+                };
+                let ty = (f.oy as f32) * sc;
+                let by = (f.oy as f32 + fh) * sc;
+                include(LogicalRect {
+                    x: u.x + lx - 24.0,
+                    y: dy + ty - 24.0,
+                    w: (rx - lx) + 48.0,
+                    h: (by - ty) + 48.0,
+                });
+            }
+        }
+        // Always include ground shadow & halo (may be far below pet during pinball jump).
+        let sh_y = g.shadow_y();
+        include(LogicalRect {
+            x: g.unit.x - 56.0,
+            y: sh_y - 20.0,
+            w: 112.0,
+            h: 40.0,
+        });
+        // Include BOTH backward elastic band AND forward launch arrow tip so dragging never clips!
+        if g.drag_active {
+            let dx = g.drag_origin.0 - g.drag_curr.0;
+            let dy = g.drag_origin.1 - g.drag_curr.1;
+            let pull = dx.hypot(dy).max(1.0);
+            let power = (pull / 110.0).min(1.0);
+            let arrow_len = 28.0 + power * 96.0;
+            let (ux, uy) = (dx / pull, dy / pull);
+            let tip_x = g.drag_origin.0 + ux * (arrow_len + 16.0);
+            let tip_y = g.drag_origin.1 + uy * (arrow_len + 16.0);
+            let back_x = g.drag_origin.0 - dx * 0.55;
+            let back_y = g.drag_origin.1 - dy * 0.55;
+            let bx0 = g.drag_origin.0.min(tip_x).min(back_x) - 24.0;
+            let by0 = g.drag_origin.1.min(tip_y).min(back_y) - 24.0;
+            let bx1 = g.drag_origin.0.max(tip_x).max(back_x) + 24.0;
+            let by1 = g.drag_origin.1.max(tip_y).max(back_y) + 24.0;
+            include(LogicalRect {
+                x: bx0,
+                y: by0,
+                w: bx1 - bx0,
+                h: by1 - by0,
+            });
+        }
+        if g.speech.t > 0.0 && !g.speech.text.is_empty() && !ui.picker_open {
+            include(LogicalRect {
+                x: (g.unit.x - 150.0).max(0.0),
+                y: (g.unit.y - 300.0).max(0.0),
+                w: 300.0,
+                h: 310.0,
+            });
+        }
+        if g.ribbon.t > 0.0 && !g.ribbon.text.is_empty() && !ui.picker_open {
+            include(LogicalRect {
+                x: (g.unit.x - 165.0).max(0.0),
+                y: (g.unit.y - 340.0).max(0.0),
+                w: 330.0,
+                h: 340.0,
+            });
+        }
+        for pt in &g.particles {
+            include(LogicalRect {
+                x: pt.x - 20.0,
+                y: pt.y - 20.0,
+                w: 40.0,
+                h: 40.0,
+            });
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            };
+        }
+        x0 = x0.clamp(0.0, g.stage_w);
+        y0 = y0.clamp(0.0, g.stage_h);
+        x1 = x1.clamp(x0, g.stage_w);
+        y1 = y1.clamp(y0, g.stage_h);
+        LogicalRect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        }
+    }
+
+    pub fn render_scene(
+        &mut self,
+        pm: &mut Pixmap,
+        assets: &AssetStore,
+        g: &PetEngine,
+        ui: &UiState,
+        dark_theme: bool,
+        dpr: f32,
+        offset: (f32, f32),
+    ) {
+        let th = make_theme(dark_theme);
+        let (ox, oy) = offset;
+        let xf = Transform::from_scale(dpr, dpr).pre_translate(ox, oy);
+        let sh_y = g.shadow_y();
+
+        // 1. Slingshot Aim Indicator
+        if g.drag_active {
+            let dx = g.drag_origin.0 - g.drag_curr.0;
+            let dy = g.drag_origin.1 - g.drag_curr.1;
+            let pull = dx.hypot(dy);
+            if pull >= 8.0 {
+                let power = (pull / 110.0).min(1.0);
+                let ac = Color::from_rgba(
+                    0.32 + power * 0.64,
+                    0.82 - power * 0.46,
+                    0.48 - power * 0.24,
+                    0.95,
+                )
+                .unwrap();
+                let (ux, uy) = (dx / pull, dy / pull);
+                let (cx, cy) = g.drag_origin;
+
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx, cy);
+                pb.line_to(cx - dx * 0.5, cy - dy * 0.5);
+                if let Some(path) = pb.finish() {
+                    let st = Stroke {
+                        width: 1.5,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    pm.stroke_path(&path, &paint_solid(with_alpha(ac, 0.38)), &st, xf, None);
+                }
+
+                let arrow_len = 28.0 + power * 96.0;
+                let dots = 5 + (power * 4.0) as usize;
+                for i in 1..=dots {
+                    let t = i as f32 / (dots + 1) as f32;
+                    let sz = 3.2 - t * 1.1;
+                    if let Some(ep) =
+                        ellipse_path(cx + ux * arrow_len * t, cy + uy * arrow_len * t, sz, sz)
+                    {
+                        pm.fill_path(
+                            &ep,
+                            &paint_solid(with_alpha(ac, 0.94 - t * 0.25)),
+                            FillRule::Winding,
+                            xf,
+                            None,
+                        );
+                    }
+                }
+                let (tx, ty) = (cx + ux * arrow_len, cy + uy * arrow_len);
+                let (px, py) = (-uy, ux);
+                let mut hb = PathBuilder::new();
+                hb.move_to(tx + ux * 5.0, ty + uy * 5.0);
+                hb.line_to(tx - ux * 4.0 + px * 5.0, ty - uy * 4.0 + py * 5.0);
+                hb.line_to(tx - ux * 4.0 - px * 5.0, ty - uy * 4.0 - py * 5.0);
+                hb.close();
+                if let Some(hp) = hb.finish() {
+                    pm.fill_path(&hp, &paint_solid(ac), FillRule::Winding, xf, None);
+                }
+            }
+        }
+
+        // 2. Crisp 5x5 Pixel-Art Particles
+        for pt in &g.particles {
+            draw_pixel_particle(pm, pt, xf);
+        }
+
+        // 3. Render Solo ★5 Companion
+        {
+            let u = &g.unit;
+            let is_sp = matches!(u.phase, PetPhase::SpecialLand | PetPhase::SpecialPose);
+            let ec = assets
+                .chars
+                .get(u.char_idx)
+                .map(|m| m.elem.color())
+                .unwrap_or(Element::Fire.color());
+
+            // Clean oval ground shadow following 2D feet (drops to floor during pinball jump)
+            let height_above = (sh_y - u.y).max(0.0);
+            let air_k = (1.0 - height_above / 260.0).clamp(0.35, 1.0);
+            let srx = 10.5 * SPRITE_SCALE * air_k;
+            let sry = 3.3 * SPRITE_SCALE * air_k;
+            if let Some(sh) = ellipse_path(u.x, sh_y + 1.0, srx, sry) {
+                pm.fill_path(
+                    &sh,
+                    &paint_solid(Color::from_rgba8(15, 20, 36, (68.0 * air_k) as u8)),
+                    FillRule::Winding,
+                    xf,
+                    None,
+                );
+            }
+
+            // Delicate hairline ground halo ring when hovered or charging
+            if !is_sp && (ui.dock_alpha > 0.04 || u.phase == PetPhase::SkillReady) {
+                let pulse = 0.6 + 0.4 * (g.clock_t * 6.0).sin();
+                let body_r = assets.active_sprite.unit_body_r.max(8.0);
+                let rx = body_r * 1.48 * SPRITE_SCALE;
+                let ry = rx * 0.30;
+                let ha = if u.phase == PetPhase::SkillReady {
+                    0.45 + 0.4 * pulse
+                } else {
+                    0.52 * ui.dock_alpha
+                };
+                if let Some(hp) = ellipse_path(u.x, sh_y + 1.0, rx, ry) {
+                    let st = Stroke {
+                        width: 1.5,
+                        ..Stroke::default()
+                    };
+                    pm.stroke_path(&hp, &paint_solid(with_alpha(ec, ha)), &st, xf, None);
+                }
+            }
+
+            // Pure crisp nearest-neighbor original pixel sprite
+            let sp = &assets.active_sprite;
+            if sp.loaded_idx == Some(u.char_idx) {
+                if let Some(std_pm) = &sp.std_pm {
+                    let seq_id = PetEngine::seq_for_unit(u) as usize;
+                    let fr = sp.seqs[seq_id]
+                        .sample(u.phase_t)
+                        .0
+                        .or_else(|| sp.seqs[0].sample(0.0).0);
+                    if let Some(f) = fr {
+                        let walk_bob = if u.phase == PetPhase::Stroll {
+                            -(u.phase_t * 14.0).sin().abs() * 1.6
+                        } else {
+                            0.0
+                        };
+                        let mut dy = u.y + walk_bob;
+                        let (sx, sy) = if is_sp {
+                            let sc = special_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy);
+                            (sc, sc)
+                        } else if u.squash_t > 0.0 {
+                            let k = (u.squash_t * std::f32::consts::PI).sin() * 0.12;
+                            (SPRITE_SCALE * (1.0 + k), SPRITE_SCALE * (1.0 - k))
+                        } else {
+                            (SPRITE_SCALE, SPRITE_SCALE)
+                        };
+                        let rot_deg = if u.phase == PetPhase::PinballBounce {
+                            u.vy.atan2(u.vx) * 6.5
+                        } else {
+                            0.0
+                        };
+                        let flip = !is_sp && u.facing_left;
+                        self.draw_pixel_sprite_frame(
+                            pm,
+                            u.char_idx,
+                            std_pm,
+                            sp.sp_pm.as_ref(),
+                            f,
+                            u.x,
+                            dy,
+                            sx,
+                            sy,
+                            flip,
+                            rot_deg,
+                            dpr,
+                            offset,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 4. Matte Left-Accent Original Japanese Speech Bubble
+        // let mut speech_rect: Option<LogicalRect> = None;
+        if g.speech.t > 0.0 && !g.speech.text.is_empty() && !ui.picker_open {
+            let font_px = 10.8 * dpr;
+            let line_h = 14.6 * dpr;
+            let (tw_px, th_px, tkey) = self.get_or_shape_text(
+                &g.speech.text,
+                font_px,
+                line_h,
+                false,
+                Some(218.0 * dpr),
+            );
+            let bw = (tw_px / dpr + 24.0).clamp(76.0, 246.0);
+            let bh = (th_px / dpr + 14.0).clamp(28.0, 82.0);
+            let u = &g.unit;
+            let is_sp = matches!(u.phase, PetPhase::SpecialLand | PetPhase::SpecialPose);
+            let head_off = if is_sp {
+                116.0
+            } else {
+                25.0 * SPRITE_SCALE + 16.0
+            };
+            let min_y = if g.ribbon.t > 0.0 { 42.0 } else { 10.0 };
+            let sr = LogicalRect {
+                x: (u.x - bw * 0.5).clamp(10.0, (g.stage_w - bw - 10.0).max(10.0)),
+                y: (u.y - head_off - bh).clamp(min_y, (g.stage_h - bh - 70.0).max(min_y)),
+                w: bw,
+                h: bh,
+            };
+            // speech_rect = Some(sr);
+
+            let elapsed = g.speech.max_t - g.speech.t;
+            let mut al = 1.0f32;
+            if elapsed < 0.12 {
+                al = 0.25 + 0.75 * (elapsed / 0.12);
+            }
+            if g.speech.t < 0.35 {
+                al = g.speech.t / 0.35;
+            }
+            al = al.clamp(0.0, 1.0);
+            let ec = g.speech.elem.unwrap_or(Element::Fire).color();
+
+            fill_rrect(
+                pm,
+                LogicalRect {
+                    x: sr.x + 1.0,
+                    y: sr.y + 2.0,
+                    w: sr.w,
+                    h: sr.h,
+                },
+                6.0,
+                with_alpha(th.shadow, al),
+                xf,
+            );
+            fill_rrect(pm, sr, 6.0, with_alpha(th.bg, al), xf);
+            stroke_rrect(pm, sr, 6.0, 1.1, with_alpha(th.border, al), xf);
+
+            let tx = u.x.clamp(sr.x + 14.0, sr.x + sr.w - 14.0);
+            let mut tb = PathBuilder::new();
+            tb.move_to(tx - 4.5, sr.y + sr.h - 0.6);
+            tb.line_to(tx, sr.y + sr.h + 4.8);
+            tb.line_to(tx + 4.5, sr.y + sr.h - 0.6);
+            tb.close();
+            if let Some(tp) = tb.finish() {
+                pm.fill_path(&tp, &paint_solid(with_alpha(th.bg, al)), FillRule::Winding, xf, None);
+            }
+
+            fill_rrect(
+                pm,
+                LogicalRect {
+                    x: sr.x + 3.5,
+                    y: sr.y + 5.0,
+                    w: 2.6,
+                    h: sr.h - 10.0,
+                },
+                1.3,
+                with_alpha(ec, al),
+                xf,
+            );
+
+            self.draw_cached_text(
+                pm,
+                &tkey,
+                ox + sr.x + 12.0,
+                oy + sr.y + 7.0,
+                with_alpha(th.fg, al),
+                dpr,
+                Some(ox + sr.x + sr.w - 6.0),
+            );
+        }
+
+        // 5. Matte Skill Banner temporarily disabled; uncomment along with pet.rs::play_special to re-enable.
+        /*
+        if g.ribbon.t > 0.0 && !g.ribbon.text.is_empty() && !ui.picker_open {
+            let al = (g.ribbon.t / 0.4).min(1.0);
+            let ec = g.ribbon.elem.unwrap_or(Element::Fire).color();
+            let (tw_px, _, _) =
+                self.get_or_shape_text(&g.ribbon.text, 11.0 * dpr, 14.0 * dpr, true, None);
+            let bw = (tw_px / dpr + 22.0).clamp(120.0, 280.0);
+            let bh = 24.0;
+            let by = speech_rect
+                .map(|sr| (sr.y - bh - 7.0).max(8.0))
+                .unwrap_or_else(|| (g.unit.y - 148.0).max(10.0));
+            let rr = LogicalRect {
+                x: (g.unit.x - bw * 0.5).clamp(10.0, (g.stage_w - bw - 10.0).max(10.0)),
+                y: by,
+                w: bw,
+                h: bh,
+            };
+            fill_rrect(pm, rr, 6.0, with_alpha(Color::from_rgba8(30, 35, 48, 236), al), xf);
+            stroke_rrect(pm, rr, 6.0, 1.4, with_alpha(ec, al), xf);
+            self.draw_text_centered(
+                pm,
+                &g.ribbon.text,
+                rr,
+                11.0,
+                true,
+                with_alpha(Color::from_rgba8(250, 245, 230, 255), al),
+                dpr,
+                ox,
+                oy,
+            );
+        }
+        */
+
+        // 6. Ultra-Compact Translucent 1-Row Character Strip (never blocks center desktop!)
+        if ui.picker_open {
+            let pr = Self::picker_rect(g);
+            let list = assets.filter(ui.picker_filter, &g.favs, &ui.picker_search);
+            let total = list.len();
+            let pages = ((total + PICKER_PAGE_SIZE - 1) / PICKER_PAGE_SIZE).max(1);
+            let page = ui.picker_page.min(pages - 1);
+
+            fill_rrect(
+                pm,
+                LogicalRect {
+                    x: pr.x + 1.0,
+                    y: pr.y + 2.0,
+                    w: pr.w,
+                    h: pr.h,
+                },
+                9.0,
+                with_alpha(th.shadow, 0.8),
+                xf,
+            );
+            // Airy translucent surface so desktop content remains gently visible behind it.
+            fill_rrect(pm, pr, 9.0, with_alpha(th.bg, 0.86), xf);
+            stroke_rrect(pm, pr, 9.0, 1.0, with_alpha(th.border, 0.9), xf);
+
+            for i in 0..8 {
+                let fr = Self::picker_filter_rect(g, i);
+                let val = if i == 0 {
+                    -1
+                } else if i == 1 {
+                    -2
+                } else {
+                    i as i32 - 2
+                };
+                let active = ui.picker_filter == val;
+                if active {
+                    fill_rrect(pm, fr, 4.0, th.card_hover, xf);
+                    stroke_rrect(pm, fr, 4.0, 1.0, th.accent, xf);
+                }
+                if i == 0 {
+                    self.draw_text_centered(
+                        pm,
+                        "全",
+                        fr,
+                        9.0,
+                        active,
+                        if active { th.fg } else { th.muted },
+                        dpr,
+                        ox,
+                        oy,
+                    );
+                } else if i == 1 {
+                    self.draw_text_centered(
+                        pm,
+                        "★",
+                        fr,
+                        9.8,
+                        true,
+                        Color::from_rgba8(245, 198, 56, 255),
+                        dpr,
+                        ox,
+                        oy,
+                    );
+                } else {
+                    let (cx, cy) = fr.center();
+                    let rad = if active { 4.0 } else { 3.1 };
+                    if let Some(ep) = ellipse_path(cx, cy, rad, rad) {
+                        pm.fill_path(
+                            &ep,
+                            &paint_solid(Element::from_i32(i as i32 - 2).color()),
+                            FillRule::Winding,
+                            xf,
+                            None,
+                        );
+                    }
+                }
+            }
+
+            // Compact page / search counter nestled between filters and ★抽
+            let mid = if ui.picker_search.is_empty() {
+                format!("{}/{}", page + 1, pages)
+            } else {
+                format!("{}({})", ui.picker_search, total)
+            };
+            self.draw_text_centered(
+                pm,
+                &mid,
+                LogicalRect {
+                    x: pr.x + 148.0,
+                    y: pr.y + 4.0,
+                    w: 102.0,
+                    h: 15.0,
+                },
+                8.8,
+                false,
+                th.muted,
+                dpr,
+                ox,
+                oy,
+            );
+
+            let gr = Self::picker_gacha_rect(g);
+            fill_rrect(pm, gr, 4.0, th.card, xf);
+            stroke_rrect(pm, gr, 4.0, 1.0, Color::from_rgba8(235, 184, 52, 255), xf);
+            self.draw_text_centered(
+                pm,
+                "★抽",
+                gr,
+                8.8,
+                true,
+                Color::from_rgba8(240, 190, 56, 255),
+                dpr,
+                ox,
+                oy,
+            );
+
+            let xr = Self::picker_close_rect(g);
+            let mut xb = PathBuilder::new();
+            xb.move_to(xr.x + 4.0, xr.y + 4.0);
+            xb.line_to(xr.x + xr.w - 4.0, xr.y + xr.h - 4.0);
+            xb.move_to(xr.x + xr.w - 4.0, xr.y + 4.0);
+            xb.line_to(xr.x + 4.0, xr.y + xr.h - 4.0);
+            if let Some(xp) = xb.finish() {
+                let st = Stroke {
+                    width: 1.4,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&xp, &paint_solid(th.muted), &st, xf, None);
+            }
+
+            // Left / Right crisp chevron buttons flanking the 5-character strip
+            let prev_r = Self::picker_prev_rect(g);
+            let next_r = Self::picker_next_rect(g);
+            self.draw_text_centered(
+                pm,
+                "◀",
+                prev_r,
+                9.2,
+                false,
+                if page > 0 { th.fg } else { with_alpha(th.muted, 0.45) },
+                dpr,
+                ox,
+                oy,
+            );
+            self.draw_text_centered(
+                pm,
+                "▶",
+                next_r,
+                9.2,
+                false,
+                if page + 1 < pages {
+                    th.fg
+                } else {
+                    with_alpha(th.muted, 0.45)
+                },
+                dpr,
+                ox,
+                oy,
+            );
+
+            let cur_ci = g.unit.char_idx;
+            for s in 0..PICKER_PAGE_SIZE {
+                let idx_in_list = page * PICKER_PAGE_SIZE + s;
+                if idx_in_list >= total {
+                    break;
+                }
+                let ci = list[idx_in_list];
+                let Some(cm) = assets.chars.get(ci) else {
+                    continue;
+                };
+                let cell = Self::picker_cell_rect(g, s);
+                let is_cur = ci == cur_ci;
+                let is_hov = ui.picker_hover_cell == Some(s);
+                fill_rrect(
+                    pm,
+                    cell,
+                    6.0,
+                    with_alpha(if is_hov { th.card_hover } else { th.card }, 0.90),
+                    xf,
+                );
+                stroke_rrect(
+                    pm,
+                    cell,
+                    6.0,
+                    if is_cur { 1.5 } else { 0.85 },
+                    if is_cur { cm.elem.color() } else { th.border },
+                    xf,
+                );
+
+                if let Some(thumbs) = &assets.thumbs {
+                    let tx = (ci as u32 % THUMB_COLS) * THUMB_CELL;
+                    let ty = (ci as u32 / THUMB_COLS) * THUMB_CELL;
+                    if let Some(sub) = crop_sub_pixmap(
+                        thumbs,
+                        tx as i32,
+                        ty as i32,
+                        THUMB_CELL as i32,
+                        THUMB_CELL as i32,
+                    ) {
+                        let pxf = xf.pre_translate(
+                            (cell.x + cell.w * 0.5 - 16.0).round(),
+                            (cell.y + 3.0).round(),
+                        );
+                        let paint = PixmapPaint {
+                            quality: FilterQuality::Nearest,
+                            ..PixmapPaint::default()
+                        };
+                        pm.draw_pixmap(0, 0, sub.as_ref(), &paint, pxf, None);
+                    }
+                }
+
+                if g.favs.get(ci).copied().unwrap_or(false) {
+                    self.draw_text_centered(
+                        pm,
+                        "★",
+                        LogicalRect {
+                            x: cell.x + cell.w - 11.0,
+                            y: cell.y + 1.0,
+                            w: 10.0,
+                            h: 10.0,
+                        },
+                        8.4,
+                        true,
+                        Color::from_rgba8(245, 198, 56, 255),
+                        dpr,
+                        ox,
+                        oy,
+                    );
+                }
+
+                self.draw_text_centered(
+                    pm,
+                    &cm.name_jp,
+                    LogicalRect {
+                        x: cell.x + 2.0,
+                        y: cell.y + cell.h - 14.0,
+                        w: cell.w - 4.0,
+                        h: 12.5,
+                    },
+                    7.8,
+                    is_cur,
+                    if is_cur { th.fg } else { th.muted },
+                    dpr,
+                    ox,
+                    oy,
+                );
+            }
+        }
+
+        // 7. Whisper-Clean Solo Vector-Icon Hover Dock
+        if ui.dock_alpha > 0.02 || ui.picker_open {
+            let al = if ui.picker_open { 1.0 } else { ui.dock_alpha };
+            let bar = Self::dock_bar_rect(g);
+            let rs = Self::dock_btn_rects(g);
+            let m = assets.chars.get(g.unit.char_idx);
+            let ec = m.map(|c| c.elem.color()).unwrap_or(th.accent);
+
+            fill_rrect(
+                pm,
+                LogicalRect {
+                    x: bar.x + 0.5,
+                    y: bar.y + 2.0,
+                    w: bar.w,
+                    h: bar.h,
+                },
+                7.0,
+                with_alpha(th.shadow, al),
+                xf,
+            );
+            fill_rrect(pm, bar, 7.0, with_alpha(th.bg, al), xf);
+            stroke_rrect(pm, bar, 7.0, 1.1, with_alpha(th.border, al), xf);
+
+            let sep_x = rs[DockBtn::Next as usize].x + rs[DockBtn::Next as usize].w + 3.5;
+            let mut sb = PathBuilder::new();
+            sb.move_to(sep_x, bar.y + 6.0);
+            sb.line_to(sep_x, bar.y + bar.h - 6.0);
+            if let Some(sp) = sb.finish() {
+                pm.stroke_path(
+                    &sp,
+                    &paint_solid(with_alpha(th.border, al)),
+                    &Stroke {
+                        width: 1.0,
+                        ..Stroke::default()
+                    },
+                    xf,
+                    None,
+                );
+            }
+
+            let icon_stroke = Stroke {
+                width: 1.45,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+
+            for (i, btn) in ALL_DOCK_BTNS.iter().enumerate() {
+                let r = rs[i];
+                let is_hov = ui.hovered_dock == Some(*btn);
+                if is_hov || (*btn == DockBtn::Char && ui.picker_open) {
+                    fill_rrect(pm, r, 5.0, with_alpha(th.card_hover, al), xf);
+                }
+                let (cx, cy) = r.center();
+                match btn {
+                    DockBtn::Prev => {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(cx + 2.0, cy - 3.8);
+                        pb.line_to(cx - 2.0, cy);
+                        pb.line_to(cx + 2.0, cy + 3.8);
+                        if let Some(p) = pb.finish() {
+                            pm.stroke_path(&p, &paint_solid(with_alpha(th.fg, al)), &icon_stroke, xf, None);
+                        }
+                    }
+                    DockBtn::Next => {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(cx - 2.0, cy - 3.8);
+                        pb.line_to(cx + 2.0, cy);
+                        pb.line_to(cx - 2.0, cy + 3.8);
+                        if let Some(p) = pb.finish() {
+                            pm.stroke_path(&p, &paint_solid(with_alpha(th.fg, al)), &icon_stroke, xf, None);
+                        }
+                    }
+                    DockBtn::Char => {
+                        let nm = m.map(|c| c.name_jp.as_str()).unwrap_or("★5");
+                        let (tw_px, th_px, tkey) =
+                            self.get_or_shape_text(nm, 10.0 * dpr, 13.0 * dpr, true, None);
+                        let tw = (tw_px / dpr).min(r.w - 15.0);
+                        let gw = 9.0 + tw;
+                        let sx = (r.x + (r.w - gw) * 0.5).max(r.x + 4.0);
+                        if let Some(dot) = ellipse_path(sx + 3.0, cy, 3.0, 3.0) {
+                            pm.fill_path(&dot, &paint_solid(with_alpha(ec, al)), FillRule::Winding, xf, None);
+                        }
+                        self.draw_cached_text(
+                            pm,
+                            &tkey,
+                            ox + sx + 8.5,
+                            oy + cy - (th_px / dpr) * 0.5,
+                            with_alpha(th.fg, al),
+                            dpr,
+                            Some(ox + r.x + r.w - 2.0),
+                        );
+                    }
+                    DockBtn::Special => {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(cx + 1.0, cy - 5.0);
+                        pb.line_to(cx - 3.0, cy + 0.4);
+                        pb.line_to(cx + 0.2, cy + 0.4);
+                        pb.line_to(cx - 1.2, cy + 5.0);
+                        pb.line_to(cx + 3.2, cy - 0.7);
+                        pb.line_to(cx, cy - 0.7);
+                        pb.close();
+                        if let Some(p) = pb.finish() {
+                            pm.fill_path(&p, &paint_solid(with_alpha(ec, al)), FillRule::Winding, xf, None);
+                        }
+                    }
+                    DockBtn::Launch => {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(cx - 4.0, cy + 3.8);
+                        pb.line_to(cx + 3.6, cy - 3.8);
+                        pb.move_to(cx - 0.2, cy - 3.8);
+                        pb.line_to(cx + 3.6, cy - 3.8);
+                        pb.line_to(cx + 3.6, cy);
+                        if let Some(p) = pb.finish() {
+                            pm.stroke_path(
+                                &p,
+                                &paint_solid(with_alpha(th.accent, al)),
+                                &icon_stroke,
+                                xf,
+                                None,
+                            );
+                        }
+                        if let Some(d) = ellipse_path(cx - 4.0, cy + 3.8, 1.8, 1.8) {
+                            pm.fill_path(&d, &paint_solid(with_alpha(th.accent, al)), FillRule::Winding, xf, None);
+                        }
+                    }
+                    DockBtn::AutoRotate => {
+                        let on_col = if dark_theme {
+                            Color::from_rgba8(88, 212, 152, 255)
+                        } else {
+                            Color::from_rgba8(38, 162, 104, 255)
+                        };
+                        if g.auto_rotate && !is_hov {
+                            fill_rrect(
+                                pm,
+                                r,
+                                5.0,
+                                with_alpha(on_col, if dark_theme { 0.18 } else { 0.14 } * al),
+                                xf,
+                            );
+                        }
+                        let col = if g.auto_rotate {
+                            on_col
+                        } else if is_hov {
+                            th.fg
+                        } else {
+                            th.muted
+                        };
+                        // Crisp 285-degree clockwise circular arrow (↻)
+                        let rad = 3.8f32;
+                        let a0 = 38.0f32.to_radians();
+                        let a1 = 324.0f32.to_radians();
+                        let steps = 16usize;
+                        let mut pb = PathBuilder::new();
+                        for s in 0..=steps {
+                            let a = a0 + (a1 - a0) * (s as f32 / steps as f32);
+                            let px = cx + rad * a.cos();
+                            let py = cy + rad * a.sin();
+                            if s == 0 {
+                                pb.move_to(px, py);
+                            } else {
+                                pb.line_to(px, py);
+                            }
+                        }
+                        let ex = cx + rad * a1.cos();
+                        let ey = cy + rad * a1.sin();
+                        pb.move_to(ex - 0.1, ey - 2.6);
+                        pb.line_to(ex + 0.1, ey + 0.1);
+                        pb.line_to(ex - 2.6, ey + 0.2);
+                        if let Some(p) = pb.finish() {
+                            pm.stroke_path(
+                                &p,
+                                &paint_solid(with_alpha(col, al)),
+                                &icon_stroke,
+                                xf,
+                                None,
+                            );
+                        }
+                    }
+                    DockBtn::Theme => {
+                        let col = with_alpha(th.muted, al);
+                        if let Some(c) = ellipse_path(cx, cy, 3.6, 3.6) {
+                            if dark_theme {
+                                pm.stroke_path(&c, &paint_solid(col), &icon_stroke, xf, None);
+                            } else {
+                                pm.fill_path(&c, &paint_solid(col), FillRule::Winding, xf, None);
+                            }
+                        }
+                    }
+                    DockBtn::Quit => {
+                        let col = with_alpha(th.muted, al);
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(cx - 3.2, cy - 3.2);
+                        pb.line_to(cx + 3.2, cy + 3.2);
+                        pb.move_to(cx + 3.2, cy - 3.2);
+                        pb.line_to(cx - 3.2, cy + 3.2);
+                        if let Some(p) = pb.finish() {
+                            pm.stroke_path(&p, &paint_solid(col), &icon_stroke, xf, None);
+                        }
+                    }
+                }
+            }
+
+            if !ui.picker_open {
+                if let Some(hbtn) = ui.hovered_dock {
+                    let hint = Self::dock_hint(assets, g, hbtn);
+                    let (hw_px, _, _) =
+                        self.get_or_shape_text(&hint, 9.6 * dpr, 13.0 * dpr, false, None);
+                    let hw = hw_px / dpr + 16.0;
+                    let hr = LogicalRect {
+                        x: (bar.x + bar.w * 0.5 - hw * 0.5)
+                            .clamp(8.0, (g.stage_w - hw - 8.0).max(8.0)),
+                        y: bar.y + bar.h + 4.0,
+                        w: hw,
+                        h: 19.0,
+                    };
+                    fill_rrect(pm, hr, 5.0, with_alpha(th.bg, al), xf);
+                    stroke_rrect(pm, hr, 5.0, 0.9, with_alpha(th.border, al), xf);
+                    self.draw_text_centered(
+                        pm,
+                        &hint,
+                        hr,
+                        9.6,
+                        false,
+                        with_alpha(th.muted, al),
+                        dpr,
+                        ox,
+                        oy,
+                    );
+                }
+            }
+        }
+    }
+}
