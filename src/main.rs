@@ -5,7 +5,6 @@ mod layer_shell;
 mod pet;
 mod render;
 mod theme;
-mod vfx;
 mod wayland_region;
 
 use assets::AssetStore;
@@ -126,42 +125,38 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
     );
 
     let idx_clarisse = assets.find_by_dev("clarisse").unwrap_or(0);
+    let idx_phiria = assets.find_by_dev("wind_oracle").unwrap_or(0);
     let idx_nagato = assets.find_by_dev("nagato_yuki").unwrap_or(0);
     let idx_fox = assets.find_by_dev("fox_oracle").unwrap_or(0);
     let idx_marina = assets.find_by_dev("pirates_girl").unwrap_or(0);
 
     let mut renderer = Renderer::new();
 
-    // Panel 1 (Top-Left, Light): Clarisse Real Battle Active Skill VFX (Alchemic Flare .parts)
-    {
-        let mut g = PetEngine::new(assets, cw, ch);
-        g.unit.char_idx = idx_clarisse;
-        g.unit.x = cw * 0.5;
-        g.unit.y = g.floor_y();
-        assets.ensure_unit(idx_clarisse);
-        g.play_active_skill(assets, None);
-        if let Some(av) = &mut g.active_vfx {
-            av.t = 102.0 / 60.0;
-        }
-        g.unit.phase_t = 0.25;
-        let ui = UiState::new();
-        renderer.render_scene(&mut pm, assets, &g, &ui, false, dpr, (0.0, 0.0));
-    }
-
-    // Panel 2 (Top-Right, Light): Nagato Yuki Real Battle Skill VFX + Hover Dock on ⚡
+    // Panel 1 (Top-Left, Light): Nagato Yuki Crisp Pure-Pixel Skill Cast (skill_ready + pixel sparks)
     {
         let mut g = PetEngine::new(assets, cw, ch);
         g.unit.char_idx = idx_nagato;
         g.unit.x = cw * 0.5;
         g.unit.y = g.floor_y();
-        g.speech.t = 0.0;
-        g.auto_skill = true;
         assets.ensure_unit(idx_nagato);
         g.play_active_skill(assets, None);
-        if let Some(av) = &mut g.active_vfx {
-            av.t = 32.0 / 60.0;
-        }
-        g.unit.phase_t = 0.25;
+        g.unit.phase_t = 0.52;
+        g.step(assets, 0.03, false);
+        let ui = UiState::new();
+        renderer.render_scene(&mut pm, assets, &g, &ui, false, dpr, (0.0, 0.0));
+    }
+
+    // Panel 2 (Top-Right, Light): Phiria Pure-Pixel Skill Cast + Hover Dock on ⚡
+    {
+        let mut g = PetEngine::new(assets, cw, ch);
+        g.unit.char_idx = idx_phiria;
+        g.unit.x = cw * 0.5;
+        g.unit.y = g.floor_y();
+        g.speech.t = 0.0;
+        g.auto_skill = true;
+        assets.ensure_unit(idx_phiria);
+        g.play_active_skill(assets, None);
+        g.unit.phase_t = 0.28;
         let ui = UiState {
             hovered: true,
             dock_alpha: 1.0,
@@ -350,7 +345,7 @@ impl ApplicationHandler for App {
             self.last_tick = now;
             let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
             let hold = self.ui.hovered || self.ui.picker_open;
-            let changed = self.engine.step(&mut self.assets, dt, hold) || pending_fired;
+            let changed = self.engine.step(&self.assets, dt, hold) || pending_fired;
             self.sync_sprite();
 
             let target = if (self.ui.hovered || self.ui.picker_open) && !self.input.is_dragging() {
@@ -549,7 +544,7 @@ impl ApplicationHandler for App {
 
                 match event.logical_key {
                     Key::Named(NamedKey::Space) => {
-                        self.engine.play_active_skill(&mut self.assets, None);
+                        self.engine.play_active_skill(&self.assets, None);
                     }
                     Key::Character(ref s) => match s.to_lowercase().as_str() {
                         "f" => self.engine.launch_random_pinball(&self.assets),

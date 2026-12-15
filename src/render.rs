@@ -622,9 +622,9 @@ impl Renderer {
             DockBtn::Char => format!("选择角色（共 {} 位）", assets.chars.len()),
             DockBtn::Next => "下一位角色".into(),
             DockBtn::Skill => if g.auto_skill {
-                "左键放大招 · 右键弹射自动大招：开"
+                "左键施法 · 右键弹射顶峰自动施法：开"
             } else {
-                "左键放大招 · 右键弹射自动大招：关"
+                "左键施法 · 右键弹射顶峰自动施法：关"
             }
             .into(),
             DockBtn::Launch => "点按弹射 · 拖拽拉弓".into(),
@@ -907,11 +907,6 @@ impl Renderer {
                 h: by1 - by0,
             });
         }
-        if let Some(av) = g.active_vfx {
-            if let Some(vfx) = assets.active_vfx_for(av.char_idx) {
-                include(vfx.world_bounds(av.x, av.y).expanded(16.0));
-            }
-        }
         if g.speech.t > 0.0 && !g.speech.text.is_empty() && !ui.picker_open {
             include(LogicalRect {
                 x: (g.unit.x - 150.0).max(0.0),
@@ -1122,13 +1117,6 @@ impl Renderer {
                         );
                     }
                 }
-            }
-        }
-
-        // 3b. Independent Battle Active Skill VFX (.parts)
-        if let Some(av) = g.active_vfx {
-            if let Some(vfx) = assets.active_vfx_for(av.char_idx) {
-                vfx.render(pm, av.t, av.x, av.y, xf);
             }
         }
 

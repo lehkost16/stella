@@ -1,4 +1,3 @@
-use crate::vfx::VfxAsset;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tiny_skia::{Color, Pixmap};
@@ -158,7 +157,6 @@ pub struct AssetStore {
     pub chars: Vec<CharMeta>,
     pub thumbs: Option<Pixmap>,
     pub active_sprite: UnitSprite,
-    active_vfx: Option<(usize, VfxAsset)>,
 }
 
 pub fn load_png_pixmap(path: &Path) -> Option<Pixmap> {
@@ -343,7 +341,6 @@ impl AssetStore {
             chars,
             thumbs,
             active_sprite: UnitSprite::default(),
-            active_vfx: None,
         })
     }
 
@@ -423,23 +420,6 @@ impl AssetStore {
         }
         self.active_sprite = sp;
         true
-    }
-
-    pub fn ensure_vfx(&mut self, char_idx: usize) -> Option<&VfxAsset> {
-        if self.active_vfx.as_ref().map(|(i, _)| *i) != Some(char_idx) {
-            let dev = self.chars.get(char_idx)?.devname.clone();
-            let dir = self.assets_dir.join("chars").join(&dev);
-            let loaded = VfxAsset::load(&dir)?;
-            self.active_vfx = Some((char_idx, loaded));
-        }
-        self.active_vfx.as_ref().map(|(_, v)| v)
-    }
-
-    pub fn active_vfx_for(&self, char_idx: usize) -> Option<&VfxAsset> {
-        self.active_vfx
-            .as_ref()
-            .filter(|(i, _)| *i == char_idx)
-            .map(|(_, v)| v)
     }
 
     pub fn find_by_dev(&self, dev: &str) -> Option<usize> {

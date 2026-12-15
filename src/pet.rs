@@ -92,15 +92,6 @@ pub struct SpeechBubble {
     pub max_t: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ActiveVfx {
-    pub char_idx: usize,
-    pub x: f32,
-    pub y: f32,
-    pub t: f32,
-    pub max_t: f32,
-}
-
 pub const SPRITE_SCALE: f32 = 3.0;
 pub const AUTO_ROTATE_INTERVAL: f32 = 30.0;
 
@@ -133,7 +124,6 @@ pub struct PetEngine {
     pub unit: PetUnit,
     pub particles: Vec<Particle>,
     pub speech: SpeechBubble,
-    pub active_vfx: Option<ActiveVfx>,
     pub favs: Vec<bool>,
 
     pub drag_active: bool,
@@ -161,7 +151,6 @@ impl PetEngine {
             unit: PetUnit::default(),
             particles: Vec::new(),
             speech: SpeechBubble::default(),
-            active_vfx: None,
             favs: vec![false; assets.chars.len()],
             drag_active: false,
             drag_origin: (0.0, 0.0),
@@ -189,7 +178,7 @@ impl PetEngine {
     }
 
     pub fn shadow_y(&self) -> f32 {
-        if self.unit.phase == PetPhase::PinballBounce {
+        if self.unit.phase == PetPhase::PinballBounce || self.unit.resume_pinball_after_skill {
             self.floor_y()
         } else {
             self.unit.y
@@ -271,12 +260,11 @@ impl PetEngine {
     }
 
     pub fn speak_line(&mut self, assets: &AssetStore, first_only: bool) {
-        // Never overlap dialogue with an active special or skill VFX.
+        // Never overlap dialogue with an active special or skill cast.
         if matches!(
             self.unit.phase,
             PetPhase::SpecialLand | PetPhase::SpecialPose | PetPhase::SkillReady
-        ) || self.active_vfx.is_some()
-        {
+        ) {
             return;
         }
         let Some(m) = assets.chars.get(self.unit.char_idx) else {
@@ -459,10 +447,9 @@ impl PetEngine {
         self.unit.y = self.unit.y.clamp(152.0, fl);
         let (ux, uy) = (self.unit.x, self.unit.y);
 
-        // Clear any active dialogue or skill VFX so special animations stay clean.
+        // Clear any active dialogue so special animations stay clean.
         self.speech.t = 0.0;
         self.speech.text.clear();
-        self.active_vfx = None;
         self.unit.resume_pinball_after_skill = false;
         self.unit.apex_skill_armed = false;
 
@@ -478,7 +465,7 @@ impl PetEngine {
         true
     }
 
-    pub fn play_active_skill(&mut self, assets: &mut AssetStore, mid_air_resume_vx: Option<f32>) -> bool {
+    pub fn play_active_skill(&mut self, assets: &AssetStore, mid_air_resume_vx: Option<f32>) -> bool {
         if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
             return false;
         }
@@ -500,17 +487,16 @@ impl PetEngine {
         self.speech.text.clear();
 
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
-        if let Some(vfx) = assets.ensure_vfx(ci) {
-            self.active_vfx = Some(ActiveVfx {
-                char_idx: ci,
-                x: ux,
-                y: uy,
-                t: 0.0,
-                max_t: vfx.total_sec(),
-            });
-        }
         if let Some(m) = assets.chars.get(ci) {
-            self.spawn_fx(ux, uy - 30.0, 8, FxKind::Spark, m.elem.color(), 0.95);
+            self.spawn_fx(ux, uy - 30.0, 9, FxKind::Spark, m.elem.color(), 0.95);
+            self.spawn_fx(
+                ux,
+                uy - 36.0,
+                5,
+                FxKind::Star,
+                Color::from_rgba8(255, 224, 96, 255),
+                0.85,
+            );
         }
         true
     }
@@ -534,7 +520,6 @@ impl PetEngine {
         self.unit.char_idx = idx;
         self.unit.home_cursor = 0;
         self.rotate_timer = AUTO_ROTATE_INTERVAL;
-        self.active_vfx = None;
         self.unit.resume_pinball_after_skill = false;
         self.unit.apex_skill_armed = false;
         self.unit.squash_t = 1.0;
@@ -590,31 +575,21 @@ impl PetEngine {
     pub fn needs_fast_tick(&self) -> bool {
         !self.particles.is_empty()
             || self.drag_active
-            || self.active_vfx.is_some()
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
     }
 
     /// Returns true if any visual state changed during this step (allows 0% idle CPU when false).
     /// When `hold_for_hover` is true, autonomous strolling pauses so the hover dock never runs away.
-    pub fn step(&mut self, assets: &mut AssetStore, dt: f32, hold_for_hover: bool) -> bool {
+    pub fn step(&mut self, assets: &AssetStore, dt: f32, hold_for_hover: bool) -> bool {
         // Use wall_dt for slow real-time timers so 120ms idle ticks stay accurate to wall clock.
         let wall_dt = dt.clamp(0.0, 0.5);
         let dt = dt.clamp(0.0, 0.05);
         self.clock_t += dt;
         let mut visual_changed = !self.particles.is_empty()
-            || self.active_vfx.is_some()
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
             || self.drag_active;
-
-        if let Some(v) = &mut self.active_vfx {
-            v.t += dt;
-            if v.t >= v.max_t {
-                self.active_vfx = None;
-            }
-            visual_changed = true;
-        }
 
         if self.speech.t > 0.0 {
             let was_fading = self.speech.t < 0.40
@@ -750,8 +725,7 @@ impl PetEngine {
                 && u.apex_skill_armed
                 && prev_vy < 0.0
                 && u.vy >= 0.0
-                && (fl_y - u.y) >= 90.0
-                && self.active_vfx.is_none();
+                && (fl_y - u.y) >= 90.0;
             let apex_resume_vx = u.vx * 0.65;
             if hit_apex {
                 u.apex_skill_armed = false;
@@ -1010,7 +984,7 @@ mod tests {
             if g.unit.phase == PetPhase::Idle {
                 break;
             }
-            g.step(&mut assets, 0.02, false);
+            g.step(&assets, 0.02, false);
             if g.unit.phase == PetPhase::SpecialPose {
                 saw_pose = true;
             }
@@ -1027,7 +1001,7 @@ mod tests {
         g.end_drag_move();
         assert_eq!(g.unit.phase, PetPhase::Idle);
         for _ in 0..20 {
-            g.step(&mut assets, 0.02, false);
+            g.step(&assets, 0.02, false);
         }
         assert!((g.unit.x - 420.0).abs() < 1.0 && (g.unit.y - 210.0).abs() < 1.0);
 
@@ -1037,26 +1011,25 @@ mod tests {
         g.auto_skill = false;
         g.launch_unit(&assets, -500.0, -300.0);
         for _ in 0..10 {
-            g.step(&mut assets, 0.02, false);
+            g.step(&assets, 0.02, false);
         }
         assert!(g.unit.vx > 0.0);
-        assert!(g.active_vfx.is_none());
+        assert_ne!(g.unit.phase, PetPhase::SkillReady);
 
-        // Apex auto-skill ON: triggers real VFX right at the top of a pinball arc
+        // Apex auto-skill ON: triggers crisp skill_ready right at the top of a pinball arc
         g.auto_skill = true;
         g.unit.x = 640.0;
         g.unit.y = g.floor_y();
         g.launch_unit(&assets, 180.0, -480.0);
-        let mut saw_apex_vfx = false;
+        let mut saw_apex_skill = false;
         for _ in 0..120 {
-            g.step(&mut assets, 0.02, false);
-            if g.active_vfx.is_some() {
-                saw_apex_vfx = true;
+            g.step(&assets, 0.02, false);
+            if g.unit.phase == PetPhase::SkillReady {
+                saw_apex_skill = true;
                 break;
             }
         }
-        assert!(saw_apex_vfx);
-        g.active_vfx = None;
+        assert!(saw_apex_skill);
 
         // 2D Roaming: verify autonomous stroll moves in both X and Y
         g.auto_roam = true;
@@ -1065,7 +1038,7 @@ mod tests {
         let (sx, sy) = (g.unit.x, g.unit.y);
         let mut moved_y = false;
         for _ in 0..80 {
-            g.step(&mut assets, 0.03, false);
+            g.step(&assets, 0.03, false);
             if (g.unit.y - sy).abs() > 10.0 {
                 moved_y = true;
                 break;
@@ -1082,7 +1055,7 @@ mod tests {
         assert!(!g.auto_skill);
         g.unit.phase = PetPhase::Idle;
         g.rotate_timer = 0.05;
-        assert!(g.step(&mut assets, 0.1, false));
+        assert!(g.step(&assets, 0.1, false));
         assert_ne!(g.unit.char_idx, fox);
 
         // State JSON roundtrip

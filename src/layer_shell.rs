@@ -332,7 +332,7 @@ mod imp {
 
             let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
             let hold = self.ui.hovered || self.ui.picker_open;
-            let engine_dirty = self.engine.step(&mut self.assets, dt, hold) || pending_fired;
+            let engine_dirty = self.engine.step(&self.assets, dt, hold) || pending_fired;
             self.sync_sprite();
 
             let target = if (self.ui.hovered || self.ui.picker_open) && !self.input.is_dragging() {
