@@ -1700,21 +1700,21 @@ impl PetEngine {
                     }
                 }
                 MoveMode::Free => {
-                    if roll == 0 {
+                    if roll <= 4 {
                         self.launch_random_pinball(assets);
-                    } else if roll <= 4 {
+                    } else if roll <= 7 {
                         // Cozy VPet nap with gentle breathing and floating pixel Z's.
                         self.unit.phase = PetPhase::Nap;
                         self.unit.phase_t = 0.0;
                         self.unit.ai_timer = self.randf(5.0, 8.5);
                         self.speech.t = 0.0;
                         self.speech.text.clear();
-                    } else if roll <= 7 {
+                    } else if roll <= 9 {
                         // Joyful in-place rhythmic mini-hops + floating musical notes.
                         self.unit.phase = PetPhase::HappyHop;
                         self.unit.phase_t = 0.0;
                         self.unit.ai_timer = self.randf(1.8, 2.5);
-                    } else if roll <= 10 {
+                    } else if roll <= 11 {
                         // Curious left-right glance with a pixel '?' emote.
                         self.unit.phase = PetPhase::LookAround;
                         self.unit.phase_t = 0.0;
