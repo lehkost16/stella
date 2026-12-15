@@ -101,16 +101,16 @@ fn save_pixmap_png(pm: &Pixmap, path: &Path) -> Result<(), String> {
 }
 
 fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), String> {
-    let cw = 480.0f32;
-    let ch = 300.0f32;
+    let cw = 360.0f32;
+    let ch = 260.0f32;
     let dpr = 2.0f32;
-    let mut pm = Pixmap::new((cw * 2.0 * dpr) as u32, (ch * 2.0 * dpr) as u32)
+    let mut pm = Pixmap::new((cw * 3.0 * dpr) as u32, (ch * 2.0 * dpr) as u32)
         .ok_or("Pixmap alloc failed")?;
 
     let mut light_p = tiny_skia::Paint::default();
     light_p.set_color(Color::from_rgba8(220, 226, 236, 255));
     pm.fill_rect(
-        tiny_skia::Rect::from_xywh(0.0, 0.0, cw * 2.0 * dpr, ch * dpr).unwrap(),
+        tiny_skia::Rect::from_xywh(0.0, 0.0, cw * 3.0 * dpr, ch * dpr).unwrap(),
         &light_p,
         tiny_skia::Transform::identity(),
         None,
@@ -118,91 +118,48 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
     let mut dark_p = tiny_skia::Paint::default();
     dark_p.set_color(Color::from_rgba8(34, 39, 49, 255));
     pm.fill_rect(
-        tiny_skia::Rect::from_xywh(0.0, ch * dpr, cw * 2.0 * dpr, ch * dpr).unwrap(),
+        tiny_skia::Rect::from_xywh(0.0, ch * dpr, cw * 3.0 * dpr, ch * dpr).unwrap(),
         &dark_p,
         tiny_skia::Transform::identity(),
         None,
     );
 
-    let idx_clarisse = assets.find_by_dev("clarisse").unwrap_or(0);
-    let idx_phiria = assets.find_by_dev("wind_oracle").unwrap_or(0);
-    let idx_nagato = assets.find_by_dev("nagato_yuki").unwrap_or(0);
-    let idx_fox = assets.find_by_dev("fox_oracle").unwrap_or(0);
-    let idx_marina = assets.find_by_dev("pirates_girl").unwrap_or(0);
+    // 6-element showcase: Light row tests Thunder/Water/Light contrast; Dark row tests Fire/Wind/Dark.
+    let panels: [(&str, bool, usize, f32, bool, (f32, f32)); 6] = [
+        ("fox_oracle", false, 7, 0.42, true, (0.0, 0.0)),       // Thunder (Light bg + dock ⚡ + 151px cap)
+        ("nagato_yuki", false, 8, 0.50, false, (cw, 0.0)),      // Water (Light bg + double ripple)
+        ("ruin_girl", false, 6, 0.44, false, (cw * 2.0, 0.0)),  // Light (Light bg + halo rays)
+        ("clarisse", true, 6, 0.46, false, (0.0, ch)),          // Fire (Dark bg + rising embers)
+        ("wind_oracle", true, 6, 0.36, false, (cw, ch)),        // Wind (Dark bg + twin slash arcs)
+        ("dimension_witch", true, 6, 0.44, false, (cw * 2.0, ch)), // Dark (Dark bg + arcane octagram + 125px cap)
+    ];
 
     let mut renderer = Renderer::new();
-
-    // Panel 1 (Top-Left, Light): Nagato Yuki Crisp Pure-Pixel Skill Cast + Expanding Pixel Ring
-    {
+    for (dev, dark, steps, pose_t, show_dock, off) in panels {
+        let idx = assets.find_by_dev(dev).unwrap_or(0);
         let mut g = PetEngine::new(assets, cw, ch);
-        g.unit.char_idx = idx_nagato;
-        g.unit.x = cw * 0.5;
-        g.unit.y = g.floor_y();
-        assets.ensure_unit(idx_nagato);
-        g.play_active_skill(assets, None);
-        for _ in 0..6 {
-            g.step(assets, 0.03, false);
-        }
-        g.unit.phase_t = 0.52;
-        let ui = UiState::new();
-        renderer.render_scene(&mut pm, assets, &g, &ui, false, dpr, (0.0, 0.0));
-    }
-
-    // Panel 2 (Top-Right, Light): Phiria Pure-Pixel Skill Cast + Crisp Pixel Ring + Hover Dock on ⚡
-    {
-        let mut g = PetEngine::new(assets, cw, ch);
-        g.unit.char_idx = idx_phiria;
+        g.unit.char_idx = idx;
         g.unit.x = cw * 0.5;
         g.unit.y = g.floor_y();
         g.speech.t = 0.0;
         g.auto_skill = true;
-        assets.ensure_unit(idx_phiria);
+        assets.ensure_unit(idx);
         g.play_active_skill(assets, None);
-        for _ in 0..4 {
+        for _ in 0..steps {
             g.step(assets, 0.03, false);
         }
-        g.unit.phase_t = 0.28;
-        let ui = UiState {
-            hovered: true,
-            dock_alpha: 1.0,
-            hovered_dock: Some(DockBtn::Skill),
-            ..UiState::new()
+        g.unit.phase_t = pose_t;
+        let ui = if show_dock {
+            UiState {
+                hovered: true,
+                dock_alpha: 1.0,
+                hovered_dock: Some(DockBtn::Skill),
+                ..UiState::new()
+            }
+        } else {
+            UiState::new()
         };
-        renderer.render_scene(&mut pm, assets, &g, &ui, false, dpr, (cw, 0.0));
-    }
-
-    // Panel 3 (Bottom-Left, Dark): Expanded Translucent 2-Row Character Drawer below Pet + Dock
-    {
-        let mut g = PetEngine::new(assets, cw, ch);
-        g.unit.char_idx = idx_clarisse;
-        g.unit.x = cw * 0.5;
-        g.unit.y = 82.0;
-        g.speech.t = 0.0;
-        g.favs[idx_clarisse] = true;
-        g.favs[idx_marina] = true;
-        assets.ensure_unit(idx_clarisse);
-        let ui = UiState {
-            hovered: true,
-            dock_alpha: 1.0,
-            picker_open: true,
-            hovered_dock: Some(DockBtn::Char),
-            ..UiState::new()
-        };
-        renderer.render_scene(&mut pm, assets, &g, &ui, true, dpr, (0.0, ch));
-    }
-
-    // Panel 4 (Bottom-Right, Dark): Inoho (fox_oracle) Left-Click Cheer + Curated Short Bubble
-    {
-        let mut g = PetEngine::new(assets, cw, ch);
-        g.unit.char_idx = idx_fox;
-        g.unit.x = cw * 0.5;
-        g.unit.y = g.floor_y();
-        assets.ensure_unit(idx_fox);
-        g.poke_unit(assets);
-        g.speech.t = 4.2;
-        g.step(assets, 0.06, false);
-        let ui = UiState::new();
-        renderer.render_scene(&mut pm, assets, &g, &ui, true, dpr, (cw, ch));
+        renderer.render_scene(&mut pm, assets, &g, &ui, dark, dpr, off);
     }
 
     save_pixmap_png(&pm, out_path)

@@ -1,5 +1,5 @@
 use crate::assets::{AssetStore, Element, Frame, THUMB_CELL, THUMB_COLS};
-use crate::pet::{FxKind, Particle, PetEngine, PetPhase, SPRITE_SCALE};
+use crate::pet::{FxKind, Particle, PetEngine, PetPhase, SkillRing, SPRITE_SCALE};
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
     Wrap,
@@ -131,6 +131,51 @@ fn make_theme(dark: bool) -> Theme {
             muted: Color::from_rgba8(102, 114, 134, 255),
             accent: Color::from_rgba8(86, 128, 212, 255),
             shadow: Color::from_rgba8(14, 20, 34, 34),
+        }
+    }
+}
+
+fn elem_fx_color(elem: Element, dark_theme: bool) -> Color {
+    if dark_theme {
+        match elem {
+            Element::Fire => Color::from_rgba8(248, 102, 76, 255),
+            Element::Water => Color::from_rgba8(72, 182, 252, 255),
+            Element::Thunder => Color::from_rgba8(252, 214, 62, 255),
+            Element::Wind => Color::from_rgba8(82, 216, 138, 255),
+            Element::Light => Color::from_rgba8(252, 232, 132, 255),
+            Element::Dark => Color::from_rgba8(188, 124, 248, 255),
+        }
+    } else {
+        // Deepen bright yellow/gold/mint slightly on Light matte desktops so pixel FX stay razor-sharp.
+        match elem {
+            Element::Fire => Color::from_rgba8(226, 74, 48, 255),
+            Element::Water => Color::from_rgba8(34, 136, 224, 255),
+            Element::Thunder => Color::from_rgba8(212, 148, 12, 255),
+            Element::Wind => Color::from_rgba8(34, 166, 94, 255),
+            Element::Light => Color::from_rgba8(206, 152, 22, 255),
+            Element::Dark => Color::from_rgba8(136, 68, 208, 255),
+        }
+    }
+}
+
+fn elem_fx_accent(elem: Element, dark_theme: bool) -> Color {
+    if dark_theme {
+        match elem {
+            Element::Fire => Color::from_rgba8(255, 212, 86, 255),
+            Element::Water => Color::from_rgba8(168, 232, 255, 255),
+            Element::Thunder => Color::from_rgba8(255, 246, 168, 255),
+            Element::Wind => Color::from_rgba8(178, 248, 202, 255),
+            Element::Light => Color::from_rgba8(255, 252, 214, 255),
+            Element::Dark => Color::from_rgba8(224, 186, 255, 255),
+        }
+    } else {
+        match elem {
+            Element::Fire => Color::from_rgba8(232, 142, 24, 255),
+            Element::Water => Color::from_rgba8(72, 174, 242, 255),
+            Element::Thunder => Color::from_rgba8(236, 178, 28, 255),
+            Element::Wind => Color::from_rgba8(74, 194, 126, 255),
+            Element::Light => Color::from_rgba8(234, 184, 46, 255),
+            Element::Dark => Color::from_rgba8(174, 110, 234, 255),
         }
     }
 }
@@ -269,20 +314,312 @@ fn draw_pixel_bitmap(
     }
 }
 
-fn draw_pixel_particle(pm: &mut Pixmap, pt: &Particle, xf: Transform) {
-    const SPARK: [&str; 5] = ["..#..", "..#..", "#####", "..#..", "..#.."];
-    const STAR: [&str; 5] = ["..#..", ".###.", "#####", ".#.#.", "#...#"];
-    const ORB: [&str; 5] = [".###.", "#####", "#####", "#####", ".###."];
+const FX_SHARD: [&str; 3] = [".#.", "###", ".#."];
+const FX_SPARK: [&str; 5] = ["..#..", "..#..", "#####", "..#..", "..#.."];
+const FX_STAR: [&str; 5] = ["..#..", ".###.", "#####", ".#.#.", "#...#"];
+const FX_ORB: [&str; 5] = [".###.", "#####", "#####", "#####", ".###."];
+const FX_FIRE: [&str; 5] = ["..#..", "..##.", ".###.", "####.", ".##.."];
+const FX_WATER: [&str; 5] = ["..#..", "..#..", ".###.", "#####", ".###."];
+const FX_THUNDER: [&str; 5] = ["..##.", ".##..", "#####", "..##.", ".##.."];
+const FX_WIND: [&str; 5] = ["...##", "..###", ".###.", "##...", "#...."];
+const FX_LIGHT: [&str; 7] = [
+    "...#...", "...#...", "..###..", "#######", "..###..", "...#...", "...#...",
+];
+const FX_DARK: [&str; 5] = ["..###", ".##..", "##...", ".##..", "..###"];
 
+fn draw_pixel_particle(pm: &mut Pixmap, pt: &Particle, dark_theme: bool, xf: Transform) {
     let t = pt.life / pt.max_life.max(0.01);
     let al = if t < 0.3 { t / 0.3 } else { 1.0 };
-    let col = with_alpha(pt.color, al);
+    let base = if pt.accent {
+        elem_fx_accent(pt.elem, dark_theme)
+    } else {
+        elem_fx_color(pt.elem, dark_theme)
+    };
+    let col = with_alpha(base, al);
     let rows: &[&str] = match pt.kind {
-        FxKind::Star => &STAR,
-        FxKind::Orb => &ORB,
-        FxKind::Spark => &SPARK,
+        FxKind::Star => &FX_STAR,
+        FxKind::Orb => &FX_ORB,
+        FxKind::Spark => &FX_SPARK,
+        FxKind::FireEmber => &FX_FIRE,
+        FxKind::WaterDrop => &FX_WATER,
+        FxKind::ThunderBolt => &FX_THUNDER,
+        FxKind::WindLeaf => &FX_WIND,
+        FxKind::LightCross => &FX_LIGHT,
+        FxKind::DarkMoon => &FX_DARK,
     };
     draw_pixel_bitmap(pm, pt.x, pt.y, pt.px, rows, col, xf);
+}
+
+fn jagged_ring_path(cx: f32, cy: f32, rad: f32, spikes: usize, phase: f32) -> Option<Path> {
+    let n = spikes * 2;
+    let mut pb = PathBuilder::new();
+    for i in 0..n {
+        let ang = (i as f32) * (std::f32::consts::TAU / n as f32) + phase;
+        let r = if i % 2 == 0 { rad * 1.11 } else { rad * 0.89 };
+        let px = cx + ang.cos() * r;
+        let py = cy + ang.sin() * r;
+        if i == 0 {
+            pb.move_to(px, py);
+        } else {
+            pb.line_to(px, py);
+        }
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn arc_path(cx: f32, cy: f32, rad: f32, a0: f32, a1: f32, steps: usize) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+        let px = cx + a.cos() * rad;
+        let py = cy + a.sin() * rad;
+        if i == 0 {
+            pb.move_to(px, py);
+        } else {
+            pb.line_to(px, py);
+        }
+    }
+    pb.finish()
+}
+
+fn rotated_square_path(cx: f32, cy: f32, rad: f32, rot: f32) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for i in 0..4 {
+        let a = rot + (i as f32) * std::f32::consts::FRAC_PI_2;
+        let px = cx + a.cos() * rad;
+        let py = cy + a.sin() * rad;
+        if i == 0 {
+            pb.move_to(px, py);
+        } else {
+            pb.line_to(px, py);
+        }
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn draw_skill_ring(pm: &mut Pixmap, rg: &SkillRing, dark_theme: bool, xf: Transform) {
+    let p = (rg.t / rg.max_t.max(0.01)).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - p) * (1.0 - p);
+    let rad = rg.start_r + (rg.max_r - rg.start_r) * ease;
+    let al = if p < 0.25 {
+        1.0
+    } else {
+        ((1.0 - p) / 0.75).powf(0.9)
+    };
+    let col = if rg.layer == 0 {
+        elem_fx_color(rg.elem, dark_theme)
+    } else {
+        elem_fx_accent(rg.elem, dark_theme)
+    };
+    let stroke_col = with_alpha(col, al * 0.94);
+    let glyph_col = with_alpha(col, al);
+
+    match rg.elem {
+        Element::Fire => {
+            if let Some(ep) = ellipse_path(rg.x, rg.y, rad, rad) {
+                let st = Stroke {
+                    width: if rg.layer == 0 { 2.2 * (1.0 - p * 0.4) } else { 1.5 },
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&ep, &paint_solid(stroke_col), &st, xf, None);
+            }
+            if rg.layer == 0 {
+                let rot = p * 0.55;
+                for k in 0..6 {
+                    let ang = (k as f32) * (std::f32::consts::TAU / 6.0) + rot;
+                    let sx = rg.x + ang.cos() * (rad + 3.0);
+                    let sy = rg.y + ang.sin() * (rad + 3.0);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_FIRE, glyph_col, xf);
+                }
+            } else {
+                let rot = -p * 0.6;
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4 + rot;
+                    let sx = rg.x + ang.cos() * (rad + 2.0);
+                    let sy = rg.y + ang.sin() * (rad + 2.0);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_SHARD, glyph_col, xf);
+                }
+            }
+        }
+        Element::Water => {
+            if let Some(ep) = ellipse_path(rg.x, rg.y, rad, rad) {
+                let st = Stroke {
+                    width: if rg.layer == 0 { 2.0 * (1.0 - p * 0.45) } else { 1.5 * (1.0 - p * 0.3) },
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&ep, &paint_solid(stroke_col), &st, xf, None);
+            }
+            if rg.layer == 0 {
+                let rot = p * 0.35;
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4 + rot;
+                    let sx = rg.x + ang.cos() * (rad + 3.5);
+                    let sy = rg.y + ang.sin() * (rad + 3.5);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_WATER, glyph_col, xf);
+                }
+            }
+        }
+        Element::Thunder => {
+            let spikes = if rg.layer == 0 { 6 } else { 4 };
+            // Stepped phase jitter makes the electric polygon visibly crackle without blurry glow.
+            let phase = (p * 6.0).floor() * 0.28 + if rg.layer == 0 { 0.0 } else { 0.4 };
+            if let Some(jp) = jagged_ring_path(rg.x, rg.y, rad, spikes, phase) {
+                let st = Stroke {
+                    width: if rg.layer == 0 { 2.3 * (1.0 - p * 0.3) } else { 1.65 },
+                    line_join: LineJoin::Bevel,
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&jp, &paint_solid(stroke_col), &st, xf, None);
+            }
+            if rg.layer == 0 {
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + phase;
+                    let sx = rg.x + ang.cos() * (rad * 1.08 + 3.0);
+                    let sy = rg.y + ang.sin() * (rad * 1.08 + 3.0);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_THUNDER, glyph_col, xf);
+                }
+            }
+        }
+        Element::Wind => {
+            let (span, rot, width) = if rg.layer == 0 {
+                (115.0f32.to_radians(), p * 1.9, 2.2 * (1.0 - p * 0.4))
+            } else {
+                (85.0f32.to_radians(), std::f32::consts::FRAC_PI_2 + p * 2.4, 1.45)
+            };
+            let st = Stroke {
+                width,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            for k in 0..2 {
+                let a0 = rot + (k as f32) * std::f32::consts::PI;
+                let a1 = a0 + span;
+                if let Some(ap) = arc_path(rg.x, rg.y, rad, a0, a1, 14) {
+                    pm.stroke_path(&ap, &paint_solid(stroke_col), &st, xf, None);
+                }
+                if rg.layer == 0 {
+                    let lx = rg.x + a1.cos() * (rad + 3.0);
+                    let ly = rg.y + a1.sin() * (rad + 3.0);
+                    draw_pixel_bitmap(pm, lx, ly, 2.0, &FX_WIND, glyph_col, xf);
+                }
+            }
+        }
+        Element::Light => {
+            if let Some(ep) = ellipse_path(rg.x, rg.y, rad, rad) {
+                let st = Stroke {
+                    width: if rg.layer == 0 { 1.9 * (1.0 - p * 0.35) } else { 1.4 },
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&ep, &paint_solid(stroke_col), &st, xf, None);
+            }
+            if rg.layer == 0 {
+                let mut rb = PathBuilder::new();
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2;
+                    let (ca, sa) = (ang.cos(), ang.sin());
+                    rb.move_to(rg.x + ca * (rad - 4.0).max(4.0), rg.y + sa * (rad - 4.0).max(4.0));
+                    rb.line_to(rg.x + ca * (rad + 10.0), rg.y + sa * (rad + 10.0));
+                }
+                if let Some(rp) = rb.finish() {
+                    let st = Stroke {
+                        width: 1.8 * (1.0 - p * 0.3),
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    pm.stroke_path(&rp, &paint_solid(stroke_col), &st, xf, None);
+                }
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
+                    let sx = rg.x + ang.cos() * (rad + 4.0);
+                    let sy = rg.y + ang.sin() * (rad + 4.0);
+                    draw_pixel_bitmap(pm, sx, sy, 1.5, &FX_LIGHT, glyph_col, xf);
+                }
+            } else {
+                let rot = p * 0.6;
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + rot;
+                    let sx = rg.x + ang.cos() * (rad + 2.5);
+                    let sy = rg.y + ang.sin() * (rad + 2.5);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_SHARD, glyph_col, xf);
+                }
+            }
+        }
+        Element::Dark => {
+            if rg.layer == 0 {
+                let st = Stroke {
+                    width: 1.9 * (1.0 - p * 0.3),
+                    line_join: LineJoin::Miter,
+                    ..Stroke::default()
+                };
+                if let Some(sq1) = rotated_square_path(rg.x, rg.y, rad, p * 0.65) {
+                    pm.stroke_path(&sq1, &paint_solid(stroke_col), &st, xf, None);
+                }
+                if let Some(sq2) = rotated_square_path(
+                    rg.x,
+                    rg.y,
+                    rad,
+                    std::f32::consts::FRAC_PI_4 - p * 0.65,
+                ) {
+                    pm.stroke_path(
+                        &sq2,
+                        &paint_solid(with_alpha(elem_fx_accent(rg.elem, dark_theme), al * 0.85)),
+                        &st,
+                        xf,
+                        None,
+                    );
+                }
+                let rot = p * 0.45;
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + rot;
+                    let sx = rg.x + ang.cos() * (rad + 4.5);
+                    let sy = rg.y + ang.sin() * (rad + 4.5);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_DARK, glyph_col, xf);
+                }
+            } else {
+                if let Some(ep) = ellipse_path(rg.x, rg.y, rad, rad) {
+                    let st = Stroke {
+                        width: 1.4,
+                        ..Stroke::default()
+                    };
+                    pm.stroke_path(&ep, &paint_solid(stroke_col), &st, xf, None);
+                }
+                let rot = -p * 0.8;
+                for k in 0..4 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_2 + rot;
+                    let sx = rg.x + ang.cos() * (rad + 2.5);
+                    let sy = rg.y + ang.sin() * (rad + 2.5);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &FX_SHARD, glyph_col, xf);
+                }
+            }
+        }
+    }
+}
+
+fn skill_ready_draw_scale(f: &Frame, base_scale: f32, stage_h: f32, cy_inout: &mut f32) -> f32 {
+    let fw = if f.rot { f.h } else { f.w } as f32;
+    let fh = if f.rot { f.w } else { f.h } as f32;
+    let max_dim = fw.max(fh);
+    // Keep standard skill_ready sprites at native 3x; gently cap oversized blast frames (>96px raw).
+    let mut sc = base_scale;
+    if max_dim > 96.0 {
+        let cap = if stage_h >= 500.0 {
+            268.0
+        } else {
+            (stage_h * 0.68).min(192.0)
+        };
+        sc = base_scale.min(cap / max_dim);
+    }
+    let bottom = *cy_inout + (f.oy as f32 + fh) * sc;
+    if bottom > stage_h - 14.0 {
+        *cy_inout -= bottom - (stage_h - 14.0);
+    }
+    let top = *cy_inout + f.oy as f32 * sc;
+    if top < 24.0 {
+        *cy_inout += 24.0 - top;
+    }
+    sc
 }
 
 fn special_draw_scale(f: &Frame, base_scale: f32, stage_h: f32, cy_inout: &mut f32) -> f32 {
@@ -508,12 +845,9 @@ impl Renderer {
         } else {
             std_pm
         };
-        let fw = if f.rot { f.h } else { f.w };
-        let fh = if f.rot { f.w } else { f.h };
-        let is_large = fw.max(fh) > 54;
-
-        // Snap small sprites to exact integer physical pixels so 1.25x fractional scaling stays crisp.
-        let (phys_sx, phys_sy) = if is_large {
+        // Snap unscaled sprites to exact integer physical pixels so 1.25x fractional scaling stays crisp.
+        let is_downscaled = sx < SPRITE_SCALE - 0.05;
+        let (phys_sx, phys_sy) = if is_downscaled {
             (sx * dpr, sy * dpr)
         } else {
             let k_base = (sx * dpr).round().max(1.0);
@@ -855,6 +1189,8 @@ impl Renderer {
                 let mut dy = u.y;
                 let sc = if is_sp {
                     special_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy)
+                } else if u.phase == PetPhase::SkillReady {
+                    skill_ready_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy) * 1.15
                 } else {
                     SPRITE_SCALE * 1.15
                 };
@@ -916,7 +1252,7 @@ impl Renderer {
             });
         }
         for rg in &g.skill_rings {
-            let pad = rg.max_r + 18.0;
+            let pad = rg.max_r * 1.15 + 18.0;
             include(LogicalRect {
                 x: rg.x - pad,
                 y: rg.y - pad,
@@ -1026,34 +1362,9 @@ impl Renderer {
             }
         }
 
-        // 2. Crisp Pixel Skill Burst Rings + 8 Compass Pixel Shards (zero blurry light pollution)
-        const SHARD: [&str; 3] = [".#.", "###", ".#."];
+        // 2. Crisp 6-Element Pixel Skill Burst Rings (behind sprite; zero blurry light pollution)
         for rg in &g.skill_rings {
-            let p = (rg.t / rg.max_t.max(0.01)).clamp(0.0, 1.0);
-            let ease = 1.0 - (1.0 - p) * (1.0 - p);
-            let rad = rg.start_r + (rg.max_r - rg.start_r) * ease;
-            let al = (1.0 - p).powf(0.85);
-            if let Some(ep) = ellipse_path(rg.x, rg.y, rad, rad) {
-                let st = Stroke {
-                    width: if rg.shards { 2.4 * (1.0 - p * 0.45) } else { 1.6 },
-                    ..Stroke::default()
-                };
-                pm.stroke_path(&ep, &paint_solid(with_alpha(rg.color, al * 0.9)), &st, xf, None);
-            }
-            if rg.shards {
-                let rot_off = p * 0.45;
-                for k in 0..8 {
-                    let ang = (k as f32) * std::f32::consts::FRAC_PI_4 + rot_off;
-                    let sx = rg.x + ang.cos() * (rad + 4.0);
-                    let sy = rg.y + ang.sin() * (rad + 4.0);
-                    draw_pixel_bitmap(pm, sx, sy, 2.0, &SHARD, with_alpha(rg.color, al), xf);
-                }
-            }
-        }
-
-        // 2b. Crisp 5x5 Pixel-Art Particles
-        for pt in &g.particles {
-            draw_pixel_particle(pm, pt, xf);
+            draw_skill_ring(pm, rg, dark_theme, xf);
         }
 
         // 3. Render Solo ★5 Companion
@@ -1063,8 +1374,8 @@ impl Renderer {
             let ec = assets
                 .chars
                 .get(u.char_idx)
-                .map(|m| m.elem.color())
-                .unwrap_or(Element::Fire.color());
+                .map(|m| elem_fx_color(m.elem, dark_theme))
+                .unwrap_or_else(|| elem_fx_color(Element::Fire, dark_theme));
 
             // Clean oval ground shadow following 2D feet (drops to floor during pinball jump)
             let height_above = (sh_y - u.y).max(0.0);
@@ -1081,23 +1392,23 @@ impl Renderer {
                 );
             }
 
-            // Delicate hairline ground halo ring when hovered or charging
-            if !is_sp && (ui.dock_alpha > 0.04 || u.phase == PetPhase::SkillReady) {
-                let pulse = 0.6 + 0.4 * (g.clock_t * 6.0).sin();
+            // Delicate hairline ground halo ring only when hovered (keeps skill rings uncluttered)
+            if !is_sp && ui.dock_alpha > 0.04 {
                 let body_r = assets.active_sprite.unit_body_r.max(8.0);
                 let rx = body_r * 1.48 * SPRITE_SCALE;
                 let ry = rx * 0.30;
-                let ha = if u.phase == PetPhase::SkillReady {
-                    0.45 + 0.4 * pulse
-                } else {
-                    0.52 * ui.dock_alpha
-                };
                 if let Some(hp) = ellipse_path(u.x, sh_y + 1.0, rx, ry) {
                     let st = Stroke {
                         width: 1.5,
                         ..Stroke::default()
                     };
-                    pm.stroke_path(&hp, &paint_solid(with_alpha(ec, ha)), &st, xf, None);
+                    pm.stroke_path(
+                        &hp,
+                        &paint_solid(with_alpha(ec, 0.52 * ui.dock_alpha)),
+                        &st,
+                        xf,
+                        None,
+                    );
                 }
             }
 
@@ -1122,11 +1433,18 @@ impl Renderer {
                         let (sx, sy) = if is_sp {
                             let sc = special_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy);
                             (sc, sc)
-                        } else if u.squash_t > 0.0 {
-                            let k = (u.squash_t * std::f32::consts::PI).sin() * 0.12;
-                            (SPRITE_SCALE * (1.0 + k), SPRITE_SCALE * (1.0 - k))
                         } else {
-                            (SPRITE_SCALE, SPRITE_SCALE)
+                            let base = if u.phase == PetPhase::SkillReady {
+                                skill_ready_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy)
+                            } else {
+                                SPRITE_SCALE
+                            };
+                            if u.squash_t > 0.0 {
+                                let k = (u.squash_t * std::f32::consts::PI).sin() * 0.12;
+                                (base * (1.0 + k), base * (1.0 - k))
+                            } else {
+                                (base, base)
+                            }
                         };
                         let rot_deg = if u.phase == PetPhase::PinballBounce {
                             u.vy.atan2(u.vx) * 6.5
@@ -1152,6 +1470,11 @@ impl Renderer {
                     }
                 }
             }
+        }
+
+        // 3b. Foreground Crisp 5x5 / 7x7 Elemental Pixel Particles
+        for pt in &g.particles {
+            draw_pixel_particle(pm, pt, dark_theme, xf);
         }
 
         // 4. Matte Left-Accent Original Japanese Speech Bubble
@@ -1185,7 +1508,7 @@ impl Renderer {
                 al = g.speech.t / 0.35;
             }
             al = al.clamp(0.0, 1.0);
-            let ec = g.speech.elem.unwrap_or(Element::Fire).color();
+            let ec = elem_fx_color(g.speech.elem.unwrap_or(Element::Fire), dark_theme);
 
             fill_rrect(
                 pm,
@@ -1502,7 +1825,7 @@ impl Renderer {
             let bar = Self::dock_bar_rect(g);
             let rs = Self::dock_btn_rects(g);
             let m = assets.chars.get(g.unit.char_idx);
-            let ec = m.map(|c| c.elem.color()).unwrap_or(th.accent);
+            let ec = m.map(|c| elem_fx_color(c.elem, dark_theme)).unwrap_or(th.accent);
 
             fill_rrect(
                 pm,

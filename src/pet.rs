@@ -2,7 +2,6 @@ use crate::assets::{AssetStore, Element, UnitSeq};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tiny_skia::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PetPhase {
@@ -22,6 +21,23 @@ pub enum FxKind {
     Spark,
     Star,
     Orb,
+    FireEmber,
+    WaterDrop,
+    ThunderBolt,
+    WindLeaf,
+    LightCross,
+    DarkMoon,
+}
+
+pub fn elem_fx_kind(elem: Element) -> FxKind {
+    match elem {
+        Element::Fire => FxKind::FireEmber,
+        Element::Water => FxKind::WaterDrop,
+        Element::Thunder => FxKind::ThunderBolt,
+        Element::Wind => FxKind::WindLeaf,
+        Element::Light => FxKind::LightCross,
+        Element::Dark => FxKind::DarkMoon,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -74,26 +90,29 @@ impl Default for PetUnit {
 #[derive(Debug, Clone)]
 pub struct Particle {
     pub kind: FxKind,
+    pub elem: Element,
+    pub accent: bool,
     pub x: f32,
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
+    pub grav: f32,
+    pub swirl: f32,
     pub life: f32,
     pub max_life: f32,
     pub px: f32,
-    pub color: Color,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct SkillRing {
+    pub elem: Element,
+    pub layer: u8, // 0 = primary elemental burst, 1 = secondary inner/echo ring
     pub x: f32,
     pub y: f32,
     pub t: f32,
     pub max_t: f32,
     pub start_r: f32,
     pub max_r: f32,
-    pub color: Color,
-    pub shards: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -236,26 +255,61 @@ impl PetEngine {
         lo + (hi - lo) * u
     }
 
-    fn spawn_fx(&mut self, x: f32, y: f32, count: usize, kind: FxKind, color: Color, boost: f32) {
+    fn spawn_fx(
+        &mut self,
+        x: f32,
+        y: f32,
+        count: usize,
+        kind: FxKind,
+        elem: Element,
+        accent: bool,
+        boost: f32,
+    ) {
+        let (spd_mul, vy_bias, grav, swirl, life_lo, life_hi, px) = match kind {
+            FxKind::FireEmber => (0.95, -46.0, -110.0, 0.0, 0.42, 0.78, 2.0),
+            FxKind::WaterDrop => (0.92, -52.0, 125.0, 0.0, 0.48, 0.82, 2.0),
+            FxKind::ThunderBolt => (1.38, 0.0, 0.0, 0.0, 0.26, 0.46, 2.0),
+            FxKind::WindLeaf => (1.02, -24.0, -16.0, 3.0, 0.56, 0.94, 2.0),
+            FxKind::LightCross => (0.85, -22.0, -18.0, 0.0, 0.50, 0.88, 1.5),
+            FxKind::DarkMoon => (0.86, -18.0, -36.0, -1.35, 0.54, 0.92, 2.0),
+            FxKind::Orb => {
+                let g = if matches!(elem, Element::Water | Element::Dark) {
+                    -24.0
+                } else {
+                    42.0
+                };
+                (0.75, -18.0, g, 0.0, 0.42, 0.76, 1.5)
+            }
+            FxKind::Spark | FxKind::Star => (1.0, -34.0, 78.0, 0.0, 0.40, 0.78, 2.0),
+        };
         for _ in 0..count {
-            if self.particles.len() >= 64 {
+            if self.particles.len() >= 72 {
                 self.particles.remove(0);
             }
             let ang = self.randf(0.0, std::f32::consts::TAU);
-            let spd = self.randf(28.0, 96.0) * boost;
-            let max_life = self.randf(0.45, 0.90);
-            let dx = self.randf(-12.0, 12.0);
-            let dy = self.randf(-8.0, 6.0);
+            let spd = self.randf(28.0, 94.0) * boost * spd_mul;
+            let max_life = self.randf(life_lo, life_hi);
+            // Spawn skill bursts slightly outside the sprite core so pixel faces stay unobstructed.
+            let r0 = if boost >= 0.85 {
+                self.randf(16.0, 26.0)
+            } else {
+                self.randf(4.0, 12.0)
+            };
+            let dx = ang.cos() * r0;
+            let dy = ang.sin() * r0;
             self.particles.push(Particle {
                 kind,
+                elem,
+                accent,
                 x: x + dx,
                 y: y + dy,
                 vx: ang.cos() * spd,
-                vy: ang.sin() * spd - 36.0,
+                vy: ang.sin() * spd + vy_bias,
+                grav,
+                swirl,
                 life: max_life,
                 max_life,
-                px: if kind == FxKind::Orb { 1.5 } else { 2.0 },
-                color,
+                px,
             });
         }
     }
@@ -318,7 +372,7 @@ impl PetEngine {
         self.unit.squash_t = 1.0;
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
-            self.spawn_fx(ux, uy - 34.0, 6, FxKind::Spark, m.elem.color(), 0.75);
+            self.spawn_fx(ux, uy - 34.0, 6, elem_fx_kind(m.elem), m.elem, false, 0.75);
         }
         self.speak_line(assets, false);
     }
@@ -339,7 +393,7 @@ impl PetEngine {
         self.unit.resume_pinball_after_skill = false;
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
-            self.spawn_fx(ux, uy - 20.0, 8, FxKind::Star, m.elem.color(), 1.0);
+            self.spawn_fx(ux, uy - 20.0, 8, FxKind::Star, m.elem, false, 1.0);
         }
     }
 
@@ -467,15 +521,8 @@ impl PetEngine {
         self.unit.resume_pinball_after_skill = false;
         self.unit.apex_skill_armed = false;
 
-        self.spawn_fx(ux, uy - 36.0, 10, FxKind::Spark, m.elem.color(), 1.2);
-        self.spawn_fx(
-            ux,
-            uy - 42.0,
-            6,
-            FxKind::Star,
-            Color::from_rgba8(255, 224, 96, 255),
-            1.1,
-        );
+        self.spawn_fx(ux, uy - 36.0, 10, elem_fx_kind(m.elem), m.elem, false, 1.15);
+        self.spawn_fx(ux, uy - 42.0, 6, FxKind::Star, m.elem, true, 1.05);
         true
     }
 
@@ -503,38 +550,135 @@ impl PetEngine {
 
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
-            let ec = m.elem.color();
+            let elem = m.elem;
             let cy = uy - 24.0;
-            // Compact crisp pixel shockwave rings + 8 compass diamond shards (no blurry glow!).
-            self.skill_rings.push(SkillRing {
-                x: ux,
-                y: cy,
-                t: 0.0,
-                max_t: 0.44,
-                start_r: 14.0,
-                max_r: 78.0,
-                color: ec,
-                shards: true,
-            });
-            self.skill_rings.push(SkillRing {
-                x: ux,
-                y: cy,
-                t: 0.0,
-                max_t: 0.32,
-                start_r: 8.0,
-                max_r: 50.0,
-                color: Color::from_rgba8(255, 232, 132, 255),
-                shards: false,
-            });
-            self.spawn_fx(ux, cy, 12, FxKind::Spark, ec, 1.15);
-            self.spawn_fx(
-                ux,
-                cy - 4.0,
-                8,
-                FxKind::Star,
-                Color::from_rgba8(255, 224, 96, 255),
-                1.05,
-            );
+            // Compact crisp 6-element pixel burst rings + matching pixel glyphs (zero blurry glow).
+            match elem {
+                Element::Fire => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 0,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.44,
+                        start_r: 14.0,
+                        max_r: 76.0,
+                    });
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 1,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.30,
+                        start_r: 8.0,
+                        max_r: 48.0,
+                    });
+                    self.spawn_fx(ux, cy, 11, FxKind::FireEmber, elem, false, 1.12);
+                    self.spawn_fx(ux, cy - 4.0, 6, FxKind::Spark, elem, true, 1.02);
+                }
+                Element::Water => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 0,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.50,
+                        start_r: 14.0,
+                        max_r: 78.0,
+                    });
+                    self.spawn_fx(ux, cy, 10, FxKind::WaterDrop, elem, false, 1.04);
+                    self.spawn_fx(ux, cy - 2.0, 8, FxKind::Orb, elem, true, 0.86);
+                }
+                Element::Thunder => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 0,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.38,
+                        start_r: 16.0,
+                        max_r: 78.0,
+                    });
+                    self.spawn_fx(ux, cy, 12, FxKind::ThunderBolt, elem, false, 1.16);
+                    self.spawn_fx(ux, cy, 6, FxKind::Spark, elem, true, 1.22);
+                }
+                Element::Wind => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 0,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.46,
+                        start_r: 16.0,
+                        max_r: 78.0,
+                    });
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 1,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.38,
+                        start_r: 10.0,
+                        max_r: 52.0,
+                    });
+                    self.spawn_fx(ux, cy, 12, FxKind::WindLeaf, elem, false, 1.08);
+                    self.spawn_fx(ux, cy, 6, FxKind::Spark, elem, true, 0.94);
+                }
+                Element::Light => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 0,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.48,
+                        start_r: 14.0,
+                        max_r: 76.0,
+                    });
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 1,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.34,
+                        start_r: 8.0,
+                        max_r: 46.0,
+                    });
+                    self.spawn_fx(ux, cy, 10, FxKind::LightCross, elem, false, 1.0);
+                    self.spawn_fx(ux, cy - 4.0, 7, FxKind::Star, elem, true, 0.94);
+                }
+                Element::Dark => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 0,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.48,
+                        start_r: 16.0,
+                        max_r: 82.0,
+                    });
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        layer: 1,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.36,
+                        start_r: 10.0,
+                        max_r: 50.0,
+                    });
+                    self.spawn_fx(ux, cy, 10, FxKind::DarkMoon, elem, false, 1.05);
+                    self.spawn_fx(ux, cy, 7, FxKind::Orb, elem, true, 0.92);
+                }
+            }
         }
         true
     }
@@ -569,7 +713,7 @@ impl PetEngine {
         self.unit.vy = 0.0;
         let (ux, uy) = (self.unit.x, self.unit.y);
         if let Some(m) = assets.chars.get(idx) {
-            self.spawn_fx(ux, uy - 30.0, 8, FxKind::Spark, m.elem.color(), 0.9);
+            self.spawn_fx(ux, uy - 30.0, 7, elem_fx_kind(m.elem), m.elem, false, 0.9);
         }
         self.speak_line(assets, true);
     }
@@ -690,9 +834,16 @@ impl PetEngine {
             if pt.life <= 0.0 {
                 return false;
             }
+            if pt.swirl != 0.0 {
+                let a = pt.swirl * dt;
+                let (sa, ca) = a.sin_cos();
+                let (vx, vy) = (pt.vx, pt.vy);
+                pt.vx = vx * ca - vy * sa;
+                pt.vy = vx * sa + vy * ca;
+            }
             pt.x += pt.vx * dt;
             pt.y += pt.vy * dt;
-            pt.vy += 95.0 * dt;
+            pt.vy += pt.grav * dt;
             true
         });
 
@@ -703,13 +854,47 @@ impl PetEngine {
         self.unit.squash_t = (self.unit.squash_t - dt * 4.5).max(0.0);
 
         let ph = self.unit.phase;
-        if ph == PetPhase::SkillReady
-            && ((prev_phase_t < 0.22 && self.unit.phase_t >= 0.22)
-                || (prev_phase_t < 0.44 && self.unit.phase_t >= 0.44))
-        {
+        if ph == PetPhase::SkillReady {
             let (ux, uy, ci) = (self.unit.x, self.unit.y - 24.0, self.unit.char_idx);
-            if let Some(m) = assets.chars.get(ci) {
-                self.spawn_fx(ux, uy, 4, FxKind::Star, m.elem.color(), 0.9);
+            if prev_phase_t < 0.18 && self.unit.phase_t >= 0.18 {
+                if let Some(m) = assets.chars.get(ci) {
+                    let elem = m.elem;
+                    match elem {
+                        Element::Water => {
+                            self.skill_rings.push(SkillRing {
+                                elem,
+                                layer: 1,
+                                x: ux,
+                                y: uy,
+                                t: 0.0,
+                                max_t: 0.44,
+                                start_r: 10.0,
+                                max_r: 62.0,
+                            });
+                            self.spawn_fx(ux, uy, 4, FxKind::Orb, elem, true, 0.78);
+                        }
+                        Element::Thunder => {
+                            self.skill_rings.push(SkillRing {
+                                elem,
+                                layer: 1,
+                                x: ux,
+                                y: uy,
+                                t: 0.0,
+                                max_t: 0.30,
+                                start_r: 12.0,
+                                max_r: 58.0,
+                            });
+                            self.spawn_fx(ux, uy, 5, FxKind::ThunderBolt, elem, true, 1.14);
+                        }
+                        _ => {
+                            self.spawn_fx(ux, uy, 5, elem_fx_kind(elem), elem, true, 0.90);
+                        }
+                    }
+                }
+            } else if prev_phase_t < 0.44 && self.unit.phase_t >= 0.44 {
+                if let Some(m) = assets.chars.get(ci) {
+                    self.spawn_fx(ux, uy, 4, elem_fx_kind(m.elem), m.elem, false, 0.85);
+                }
             }
         }
         if matches!(
@@ -759,11 +944,11 @@ impl PetEngine {
         }
 
         if ph == PetPhase::PinballBounce {
-            let ec = assets
+            let elem = assets
                 .chars
                 .get(self.unit.char_idx)
-                .map(|m| m.elem.color())
-                .unwrap_or(Element::Fire.color());
+                .map(|m| m.elem)
+                .unwrap_or(Element::Fire);
             let br = assets.active_sprite.unit_body_r * (SPRITE_SCALE * 0.78);
 
             let ceil_y = self.top_roam_y().max(112.0).min(fl_y);
@@ -846,13 +1031,13 @@ impl PetEngine {
             }
             let (ux, uy) = (u.x, u.y);
             if trail_ready {
-                self.spawn_fx(ux, uy - 16.0, 1, FxKind::Orb, ec, 0.25);
+                self.spawn_fx(ux, uy - 16.0, 1, FxKind::Orb, elem, false, 0.25);
             }
             if let Some((wx, wy)) = wall_hit {
-                self.spawn_fx(wx, wy, 4, FxKind::Spark, ec, 0.7);
+                self.spawn_fx(wx, wy, 4, FxKind::Spark, elem, false, 0.7);
             }
             if floor_spark {
-                self.spawn_fx(ux, fl_y - 4.0, 3, FxKind::Spark, ec, 0.55);
+                self.spawn_fx(ux, fl_y - 4.0, 3, FxKind::Spark, elem, false, 0.55);
             }
             return true;
         }
@@ -1090,6 +1275,23 @@ mod tests {
         }
         assert!(saw_apex_skill);
         assert!(!g.skill_rings.is_empty());
+        assert_eq!(g.skill_rings[0].elem, Element::Fire);
+        assert!(g.particles.iter().any(|p| p.kind == FxKind::FireEmber && p.grav < 0.0));
+
+        // Verify distinct elemental ring choreography & glyph dispatch (e.g. Water echo ripple)
+        let nagato = assets.find_by_dev("nagato_yuki").expect("nagato_yuki");
+        g.set_char(&assets, nagato);
+        g.particles.clear();
+        g.skill_rings.clear();
+        assert!(g.play_active_skill(&assets, None));
+        assert_eq!(g.skill_rings.len(), 1);
+        assert_eq!(g.skill_rings[0].elem, Element::Water);
+        assert!(g.particles.iter().any(|p| p.kind == FxKind::WaterDrop && p.grav > 0.0));
+        for _ in 0..10 {
+            g.step(&assets, 0.02, false);
+        }
+        assert!(g.skill_rings.iter().any(|r| r.elem == Element::Water && r.layer == 1));
+        g.set_char(&assets, clarisse);
 
         // Ceiling-bounce apex: hard upward launch touching top edge still triggers apex skill
         g.unit.x = 640.0;
@@ -1107,6 +1309,8 @@ mod tests {
 
         // 2D Roaming: verify autonomous stroll moves in both X and Y
         g.auto_roam = true;
+        g.unit.x = 640.0;
+        g.unit.y = g.floor_y();
         g.unit.phase = PetPhase::Idle;
         g.unit.ai_timer = 0.0;
         let (sx, sy) = (g.unit.x, g.unit.y);
