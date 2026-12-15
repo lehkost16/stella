@@ -409,7 +409,16 @@ impl AssetStore {
                 }
             } else if let Some(ci) = cur {
                 if tok.len() >= 9 {
-                    let hold = tok[8].parse::<i32>().unwrap_or(1).max(1);
+                    let raw_hold = tok[8].parse::<i32>().unwrap_or(1).max(1);
+                    // Trim mobile cut-in freeze holds (e.g. 30-tick end pause in special_pose)
+                    // so specials flow back to idle smoothly without stalling.
+                    let hold = if ci == UnitSeq::SpecialPose as usize {
+                        raw_hold.min(6)
+                    } else if ci == UnitSeq::SpecialLand as usize {
+                        raw_hold.min(8)
+                    } else {
+                        raw_hold
+                    };
                     sp.seqs[ci].frames.push(Frame {
                         sheet: tok[0].parse().unwrap_or(0),
                         x: tok[1].parse().unwrap_or(0),

@@ -8,6 +8,7 @@ use tiny_skia::Color;
 pub enum PetPhase {
     Idle,
     Stroll,
+    DragMove,
     DragAim,
     PinballBounce,
     SkillReady,
@@ -125,6 +126,7 @@ pub struct PetEngine {
     pub drag_active: bool,
     pub drag_origin: (f32, f32),
     pub drag_curr: (f32, f32),
+    pub drag_grab_offset: (f32, f32),
 
     pub clock_t: f32,
     pub idle_chatter_t: f32,
@@ -150,6 +152,7 @@ impl PetEngine {
             drag_active: false,
             drag_origin: (0.0, 0.0),
             drag_curr: (0.0, 0.0),
+            drag_grab_offset: (0.0, 0.0),
             clock_t: 0.0,
             idle_chatter_t: 14.0,
             rng: 0x9e37_79b9_7f4a_7c15,
@@ -331,6 +334,47 @@ impl PetEngine {
         self.launch_unit(assets, vx, vy);
     }
 
+    pub fn begin_drag_move(&mut self, px: f32, py: f32) {
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
+            return;
+        }
+        self.drag_active = false;
+        self.drag_grab_offset = (self.unit.x - px, self.unit.y - py);
+        self.unit.phase = PetPhase::DragMove;
+        self.unit.phase_t = 0.0;
+        self.unit.vx = 0.0;
+        self.unit.vy = 0.0;
+        self.unit.squash_t = 0.55;
+    }
+
+    pub fn update_drag_move(&mut self, px: f32, py: f32) {
+        if self.unit.phase != PetPhase::DragMove {
+            return;
+        }
+        let nx = (px + self.drag_grab_offset.0).clamp(48.0, (self.stage_w - 48.0).max(48.0));
+        let top_y = self.top_roam_y();
+        let ny = (py + self.drag_grab_offset.1).clamp(top_y, self.floor_y().max(top_y));
+        let dx = nx - self.unit.x;
+        if dx.abs() > 1.5 {
+            self.unit.facing_left = dx < 0.0;
+        }
+        self.unit.x = nx;
+        self.unit.y = ny;
+    }
+
+    pub fn end_drag_move(&mut self) {
+        if self.unit.phase != PetPhase::DragMove {
+            return;
+        }
+        self.unit.phase = PetPhase::Idle;
+        self.unit.phase_t = 0.0;
+        self.unit.vx = 0.0;
+        self.unit.vy = 0.0;
+        self.unit.squash_t = 0.75;
+        // Rest calmly where the user placed the pet before resuming 2D roaming.
+        self.unit.ai_timer = self.randf(3.8, 5.5);
+    }
+
     pub fn begin_drag_aim(&mut self, px: f32, py: f32) {
         if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
             return;
@@ -364,7 +408,7 @@ impl PetEngine {
         let pull = dx.hypot(dy);
         if pull < 10.0 {
             self.unit.phase = PetPhase::Idle;
-            self.poke_unit(assets);
+            self.unit.phase_t = 0.0;
             return;
         }
         let power = (pull * 7.6).min(820.0);
@@ -612,7 +656,7 @@ impl PetEngine {
             return true;
         }
 
-        if ph == PetPhase::DragAim {
+        if matches!(ph, PetPhase::DragAim | PetPhase::DragMove) {
             return true;
         }
 
@@ -790,16 +834,16 @@ impl PetEngine {
     pub fn default_state_path() -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("pixpet").join("state.json");
+                return PathBuf::from(xdg).join("stella").join("state.json");
             }
         }
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
                 .join(".config")
-                .join("pixpet")
+                .join("stella")
                 .join("state.json");
         }
-        PathBuf::from("pixpet-state.json")
+        PathBuf::from("stella-state.json")
     }
 
     pub fn save_state(&self, assets: &AssetStore, path: &Path) -> bool {
@@ -892,6 +936,10 @@ mod tests {
             assets.active_sprite.seqs[UnitSeq::SpecialPose as usize].kind,
             SeqKind::Once
         );
+        assert!(assets.active_sprite.seqs[UnitSeq::SpecialPose as usize]
+            .frames
+            .iter()
+            .all(|f| f.hold_ticks <= 6));
 
         // Special performance: clears dialogue; skill name banner is currently commented out.
         assert!(g.play_special(&assets));
@@ -911,6 +959,19 @@ mod tests {
         }
         assert!(saw_pose);
         assert_eq!(g.unit.phase, PetPhase::Idle);
+
+        // Direct left-drag placement: pet stays right where dropped without falling to floor
+        g.auto_roam = false;
+        let (orig_x, orig_y) = (g.unit.x, g.unit.y);
+        g.begin_drag_move(orig_x, orig_y);
+        assert_eq!(g.unit.phase, PetPhase::DragMove);
+        g.update_drag_move(420.0, 210.0);
+        g.end_drag_move();
+        assert_eq!(g.unit.phase, PetPhase::Idle);
+        for _ in 0..20 {
+            g.step(&assets, 0.02, false);
+        }
+        assert!((g.unit.x - 420.0).abs() < 1.0 && (g.unit.y - 210.0).abs() < 1.0);
 
         // Pinball edge bounce
         g.unit.x = 40.0;
@@ -950,7 +1011,7 @@ mod tests {
         // State JSON roundtrip
         g.set_char(&assets, fox);
         g.toggle_favorite(fox);
-        let tmp = PathBuf::from("/tmp/pixpet_solo_state.json");
+        let tmp = PathBuf::from("/tmp/stella_solo_state.json");
         assert!(g.save_state(&assets, &tmp));
         let mut g2 = PetEngine::new(&assets, 1280.0, 720.0);
         assert!(g2.load_state(&assets, &tmp));

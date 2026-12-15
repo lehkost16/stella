@@ -3,4 +3,4 @@
 *.pyc
 *.swp
 .DS_Store
-pixpet-state.json
+stella-state.json

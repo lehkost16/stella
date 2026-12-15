@@ -46,7 +46,7 @@ fn resolve_assets_dir(override_dir: Option<&str>) -> Option<PathBuf> {
                 "assets",
                 "../assets",
                 "../../assets",
-                "../share/pixpet/assets",
+                "../share/stella/assets",
             ] {
                 let p = dir.join(rel);
                 if has_catalog(&p) {
@@ -57,14 +57,14 @@ fn resolve_assets_dir(override_dir: Option<&str>) -> Option<PathBuf> {
     }
     if let Ok(xdg) = env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
-            let p = PathBuf::from(xdg).join("pixpet").join("assets");
+            let p = PathBuf::from(xdg).join("stella").join("assets");
             if has_catalog(&p) {
                 return Some(p);
             }
         }
     }
     if let Ok(home) = env::var("HOME") {
-        let p = PathBuf::from(home).join(".local/share/pixpet/assets");
+        let p = PathBuf::from(home).join(".local/share/stella/assets");
         if has_catalog(&p) {
             return Some(p);
         }
@@ -217,7 +217,9 @@ struct App {
     last_tick: Instant,
     cursor_pos: (f32, f32),
     press_pos: (f32, f32),
-    pressing_unit: bool,
+    pressing_left_unit: bool,
+    dragging_move: bool,
+    pressing_right_unit: bool,
     dragging_aim: bool,
     last_click_time: Instant,
 }
@@ -244,7 +246,7 @@ impl App {
         let Some(win) = &self.window else { return };
         if let Some(wr) = &mut self.wayland_reg {
             if !self.engine.fullscreen_mode
-                && (self.ui.hovered || self.ui.picker_open || self.dragging_aim)
+                && (self.ui.hovered || self.ui.picker_open || self.dragging_aim || self.dragging_move)
             {
                 let sz = win.inner_size().to_logical::<f32>(win.scale_factor());
                 wr.set_rects(&[render::LogicalRect {
@@ -326,7 +328,7 @@ impl ApplicationHandler for App {
         }
 
         let attrs = Window::default_attributes()
-            .with_title("PixPet")
+            .with_title("Stella")
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
@@ -369,7 +371,10 @@ impl ApplicationHandler for App {
             let changed = self.engine.step(&self.assets, dt, hold);
             self.sync_sprite();
 
-            let target = if (self.ui.hovered || self.ui.picker_open) && !self.dragging_aim {
+            let target = if (self.ui.hovered || self.ui.picker_open)
+                && !self.dragging_aim
+                && !self.dragging_move
+            {
                 1.0
             } else {
                 0.0
@@ -435,7 +440,7 @@ impl ApplicationHandler for App {
                 self.cursor_pos = (px, py);
 
                 let hit_u = self.engine.hit_unit(px, py);
-                if hit_u && !self.ui.picker_open && !self.dragging_aim {
+                if hit_u && !self.ui.picker_open && !self.dragging_aim && !self.dragging_move {
                     self.engine.glance_at(px);
                 }
                 self.ui.hovered_dock = Renderer::hit_dock(&self.engine, &self.ui, px, py);
@@ -455,11 +460,25 @@ impl ApplicationHandler for App {
                     || self.ui.picker_open
                     || dock_zone.contains(px, py);
 
-                if self.pressing_unit {
+                if self.pressing_left_unit {
+                    if !self.dragging_move
+                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
+                    {
+                        self.dragging_move = true;
+                        self.ui.picker_open = false;
+                        self.engine.begin_drag_move(self.press_pos.0, self.press_pos.1);
+                    }
+                    if self.dragging_move {
+                        self.engine.update_drag_move(px, py);
+                    }
+                }
+
+                if self.pressing_right_unit {
                     if !self.dragging_aim
                         && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 10.0
                     {
                         self.dragging_aim = true;
+                        self.ui.picker_open = false;
                         self.engine.begin_drag_aim(px, py);
                     }
                     if self.dragging_aim {
@@ -498,12 +517,27 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let (px, py) = self.cursor_pos;
-                if state == ElementState::Released && button == MouseButton::Left {
-                    if self.pressing_unit {
-                        self.pressing_unit = false;
+                if state == ElementState::Released && button == MouseButton::Right {
+                    if self.pressing_right_unit {
+                        self.pressing_right_unit = false;
                         if self.dragging_aim {
                             self.dragging_aim = false;
                             self.engine.release_drag_aim(&self.assets);
+                        } else {
+                            self.ui.picker_open = !self.ui.picker_open;
+                        }
+                        if let Some(win) = &self.window {
+                            win.request_redraw();
+                        }
+                    }
+                    return;
+                }
+                if state == ElementState::Released && button == MouseButton::Left {
+                    if self.pressing_left_unit {
+                        self.pressing_left_unit = false;
+                        if self.dragging_move {
+                            self.dragging_move = false;
+                            self.engine.end_drag_move();
                         } else {
                             let now = Instant::now();
                             let is_dbl =
@@ -602,17 +636,18 @@ impl ApplicationHandler for App {
                             win.request_redraw();
                         }
                         return;
-                    } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py) {
+                    } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py)
+                        && !(button == MouseButton::Right && self.engine.hit_unit(px, py))
+                    {
                         self.ui.picker_open = false;
                     }
                 }
 
                 if button == MouseButton::Right {
                     if self.engine.hit_unit(px, py) {
-                        self.ui.picker_open = !self.ui.picker_open;
-                        if let Some(win) = &self.window {
-                            win.request_redraw();
-                        }
+                        self.pressing_right_unit = true;
+                        self.press_pos = (px, py);
+                        self.dragging_aim = false;
                     }
                     return;
                 }
@@ -667,9 +702,9 @@ impl ApplicationHandler for App {
                 }
 
                 if self.engine.hit_unit(px, py) {
-                    self.pressing_unit = true;
+                    self.pressing_left_unit = true;
                     self.press_pos = (px, py);
-                    self.dragging_aim = false;
+                    self.dragging_move = false;
                     return;
                 }
 
@@ -779,7 +814,7 @@ fn main() {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: pixpet [--assets DIR] [--compact] [--render-preview OUT.png]"
+                    "Usage: stella [--assets DIR] [--compact] [--render-preview OUT.png]"
                 );
                 return;
             }
@@ -844,7 +879,9 @@ fn main() {
         last_tick: Instant::now(),
         cursor_pos: (0.0, 0.0),
         press_pos: (0.0, 0.0),
-        pressing_unit: false,
+        pressing_left_unit: false,
+        dragging_move: false,
+        pressing_right_unit: false,
         dragging_aim: false,
         last_click_time: Instant::now() - Duration::from_secs(5),
     };

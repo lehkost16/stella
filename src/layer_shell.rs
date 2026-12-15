@@ -109,7 +109,9 @@ mod imp {
 
         last_tick: Instant,
         press_pos: (f32, f32),
-        pressing_unit: bool,
+        pressing_left_unit: bool,
+        dragging_move: bool,
+        pressing_right_unit: bool,
         dragging_aim: bool,
         last_click_time: Instant,
     }
@@ -166,10 +168,9 @@ mod imp {
         }
 
         fn update_input_region(&mut self) {
-            // While holding the mouse button on the pet to pull-aim, temporarily accept pointer
-            // motion anywhere on the screen so slingshot dragging never breaks; otherwise keep
-            // tight pet-only click-through across the whole desktop.
-            let key: Vec<(i32, i32, i32, i32)> = if self.pressing_unit {
+            // While dragging (left-drag move or right-drag slingshot), accept pointer motion
+            // across the full screen so dragging never breaks; otherwise keep tight click-through.
+            let key: Vec<(i32, i32, i32, i32)> = if self.pressing_left_unit || self.pressing_right_unit {
                 vec![(0, 0, self.width as i32, self.height as i32)]
             } else {
                 self.renderer
@@ -346,7 +347,10 @@ mod imp {
             let engine_dirty = self.engine.step(&self.assets, dt, hold);
             self.sync_sprite();
 
-            let target = if (self.ui.hovered || self.ui.picker_open) && !self.dragging_aim {
+            let target = if (self.ui.hovered || self.ui.picker_open)
+                && !self.dragging_aim
+                && !self.dragging_move
+            {
                 1.0
             } else {
                 0.0
@@ -447,14 +451,18 @@ mod imp {
                         return;
                     }
                     return;
-                } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py) {
+                } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py)
+                    && !(button == BTN_RIGHT && self.engine.hit_unit(px, py))
+                {
                     self.ui.picker_open = false;
                 }
             }
 
             if button == BTN_RIGHT {
                 if self.engine.hit_unit(px, py) {
-                    self.ui.picker_open = !self.ui.picker_open;
+                    self.pressing_right_unit = true;
+                    self.press_pos = (px, py);
+                    self.dragging_aim = false;
                 }
                 return;
             }
@@ -499,20 +507,30 @@ mod imp {
             }
 
             if self.engine.hit_unit(px, py) {
-                self.pressing_unit = true;
+                self.pressing_left_unit = true;
                 self.press_pos = (px, py);
-                self.dragging_aim = false;
+                self.dragging_move = false;
             }
         }
 
         fn handle_release(&mut self, button: u32) {
-            if button != BTN_LEFT || !self.pressing_unit {
+            if button == BTN_RIGHT && self.pressing_right_unit {
+                self.pressing_right_unit = false;
+                if self.dragging_aim {
+                    self.dragging_aim = false;
+                    self.engine.release_drag_aim(&self.assets);
+                } else {
+                    self.ui.picker_open = !self.ui.picker_open;
+                }
                 return;
             }
-            self.pressing_unit = false;
-            if self.dragging_aim {
-                self.dragging_aim = false;
-                self.engine.release_drag_aim(&self.assets);
+            if button != BTN_LEFT || !self.pressing_left_unit {
+                return;
+            }
+            self.pressing_left_unit = false;
+            if self.dragging_move {
+                self.dragging_move = false;
+                self.engine.end_drag_move();
             } else {
                 let now = Instant::now();
                 let is_dbl = now.duration_since(self.last_click_time) < Duration::from_millis(340);
@@ -528,7 +546,7 @@ mod imp {
 
         fn handle_motion(&mut self, px: f32, py: f32) {
             let hit_u = self.engine.hit_unit(px, py);
-            if hit_u && !self.ui.picker_open && !self.dragging_aim {
+            if hit_u && !self.ui.picker_open && !self.dragging_aim && !self.dragging_move {
                 self.engine.glance_at(px);
             }
             self.ui.hovered_dock = Renderer::hit_dock(&self.engine, &self.ui, px, py);
@@ -548,10 +566,25 @@ mod imp {
                 || self.ui.picker_open
                 || dock_zone.contains(px, py);
 
-            if self.pressing_unit {
-                if !self.dragging_aim && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 10.0
+            if self.pressing_left_unit {
+                if !self.dragging_move
+                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
+                {
+                    self.dragging_move = true;
+                    self.ui.picker_open = false;
+                    self.engine.begin_drag_move(self.press_pos.0, self.press_pos.1);
+                }
+                if self.dragging_move {
+                    self.engine.update_drag_move(px, py);
+                }
+            }
+
+            if self.pressing_right_unit {
+                if !self.dragging_aim
+                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 10.0
                 {
                     self.dragging_aim = true;
+                    self.ui.picker_open = false;
                     self.engine.begin_drag_aim(px, py);
                 }
                 if self.dragging_aim {
@@ -961,7 +994,7 @@ mod imp {
             &qh,
             surface,
             Layer::Overlay,
-            Some("pixpet"),
+            Some("stella"),
             None,
         );
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -1006,7 +1039,9 @@ mod imp {
             last_region_key: Vec::new(),
             last_tick: Instant::now(),
             press_pos: (0.0, 0.0),
-            pressing_unit: false,
+            pressing_left_unit: false,
+            dragging_move: false,
+            pressing_right_unit: false,
             dragging_aim: false,
             last_click_time: Instant::now() - Duration::from_secs(5),
         };

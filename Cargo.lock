@@ -1310,27 +1310,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "pixpet"
-version = "0.1.0"
-dependencies = [
- "calloop",
- "calloop-wayland-source",
- "cosmic-text",
- "png",
- "pollster",
- "raw-window-handle",
- "serde",
- "serde_json",
- "smithay-client-toolkit",
- "tiny-skia",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wgpu",
- "winit",
-]
-
-[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1774,6 +1753,27 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stella"
+version = "0.1.0"
+dependencies = [
+ "calloop",
+ "calloop-wayland-source",
+ "cosmic-text",
+ "png",
+ "pollster",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit",
+ "tiny-skia",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wgpu",
+ "winit",
+]
 
 [[package]]
 name = "strict-num"

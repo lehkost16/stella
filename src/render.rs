@@ -1087,6 +1087,8 @@ impl Renderer {
                     if let Some(f) = fr {
                         let walk_bob = if u.phase == PetPhase::Stroll {
                             -(u.phase_t * 14.0).sin().abs() * 1.6
+                        } else if u.phase == PetPhase::DragMove {
+                            -5.0
                         } else {
                             0.0
                         };
