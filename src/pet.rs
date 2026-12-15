@@ -84,6 +84,18 @@ pub struct Particle {
     pub color: Color,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SkillRing {
+    pub x: f32,
+    pub y: f32,
+    pub t: f32,
+    pub max_t: f32,
+    pub start_r: f32,
+    pub max_r: f32,
+    pub color: Color,
+    pub shards: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SpeechBubble {
     pub text: String,
@@ -123,6 +135,7 @@ pub struct PetEngine {
 
     pub unit: PetUnit,
     pub particles: Vec<Particle>,
+    pub skill_rings: Vec<SkillRing>,
     pub speech: SpeechBubble,
     pub favs: Vec<bool>,
 
@@ -150,6 +163,7 @@ impl PetEngine {
             theme_dark: true,
             unit: PetUnit::default(),
             particles: Vec::new(),
+            skill_rings: Vec::new(),
             speech: SpeechBubble::default(),
             favs: vec![false; assets.chars.len()],
             drag_active: false,
@@ -320,8 +334,8 @@ impl PetEngine {
         self.unit.bounce_count = 0;
         self.unit.squash_t = 1.0;
         self.unit.facing_left = self.unit.vx < 0.0;
-        // Only arm apex auto-skill on genuine high upward arcs (not tiny hops).
-        self.unit.apex_skill_armed = self.unit.vy < -240.0;
+        // Arm apex auto-skill on any clear upward arc.
+        self.unit.apex_skill_armed = self.unit.vy < -150.0;
         self.unit.resume_pinball_after_skill = false;
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
@@ -485,17 +499,41 @@ impl PetEngine {
         }
         self.speech.t = 0.0;
         self.speech.text.clear();
+        self.unit.squash_t = 0.9;
 
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
-            self.spawn_fx(ux, uy - 30.0, 9, FxKind::Spark, m.elem.color(), 0.95);
+            let ec = m.elem.color();
+            let cy = uy - 24.0;
+            // Compact crisp pixel shockwave rings + 8 compass diamond shards (no blurry glow!).
+            self.skill_rings.push(SkillRing {
+                x: ux,
+                y: cy,
+                t: 0.0,
+                max_t: 0.44,
+                start_r: 14.0,
+                max_r: 78.0,
+                color: ec,
+                shards: true,
+            });
+            self.skill_rings.push(SkillRing {
+                x: ux,
+                y: cy,
+                t: 0.0,
+                max_t: 0.32,
+                start_r: 8.0,
+                max_r: 50.0,
+                color: Color::from_rgba8(255, 232, 132, 255),
+                shards: false,
+            });
+            self.spawn_fx(ux, cy, 12, FxKind::Spark, ec, 1.15);
             self.spawn_fx(
                 ux,
-                uy - 36.0,
-                5,
+                cy - 4.0,
+                8,
                 FxKind::Star,
                 Color::from_rgba8(255, 224, 96, 255),
-                0.85,
+                1.05,
             );
         }
         true
@@ -574,6 +612,7 @@ impl PetEngine {
 
     pub fn needs_fast_tick(&self) -> bool {
         !self.particles.is_empty()
+            || !self.skill_rings.is_empty()
             || self.drag_active
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
@@ -587,9 +626,15 @@ impl PetEngine {
         let dt = dt.clamp(0.0, 0.05);
         self.clock_t += dt;
         let mut visual_changed = !self.particles.is_empty()
+            || !self.skill_rings.is_empty()
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
             || self.drag_active;
+
+        self.skill_rings.retain_mut(|rg| {
+            rg.t += dt;
+            rg.t < rg.max_t
+        });
 
         if self.speech.t > 0.0 {
             let was_fading = self.speech.t < 0.40
@@ -652,11 +697,21 @@ impl PetEngine {
         });
 
         let fl_y = self.floor_y();
+        let prev_phase_t = self.unit.phase_t;
         self.unit.phase_t += dt;
         self.unit.trail_cd = (self.unit.trail_cd - dt).max(0.0);
         self.unit.squash_t = (self.unit.squash_t - dt * 4.5).max(0.0);
 
         let ph = self.unit.phase;
+        if ph == PetPhase::SkillReady
+            && ((prev_phase_t < 0.22 && self.unit.phase_t >= 0.22)
+                || (prev_phase_t < 0.44 && self.unit.phase_t >= 0.44))
+        {
+            let (ux, uy, ci) = (self.unit.x, self.unit.y - 24.0, self.unit.char_idx);
+            if let Some(m) = assets.chars.get(ci) {
+                self.spawn_fx(ux, uy, 4, FxKind::Star, m.elem.color(), 0.9);
+            }
+        }
         if matches!(
             ph,
             PetPhase::SkillReady | PetPhase::SpecialLand | PetPhase::SpecialPose
@@ -711,6 +766,7 @@ impl PetEngine {
                 .unwrap_or(Element::Fire.color());
             let br = assets.active_sprite.unit_body_r * (SPRITE_SCALE * 0.78);
 
+            let ceil_y = self.top_roam_y().max(112.0).min(fl_y);
             let u = &mut self.unit;
             let prev_vy = u.vy;
             u.vy += 420.0 * dt;
@@ -721,14 +777,17 @@ impl PetEngine {
                 u.facing_left = u.vx < 0.0;
             }
 
+            let hit_natural_apex = prev_vy < 0.0 && u.vy >= 0.0 && (fl_y - u.y) >= 48.0;
+            let hit_ceiling_apex = prev_vy < 0.0 && u.y < br + 44.0;
             let hit_apex = self.auto_skill
                 && u.apex_skill_armed
-                && prev_vy < 0.0
-                && u.vy >= 0.0
-                && (fl_y - u.y) >= 90.0;
+                && (hit_natural_apex || hit_ceiling_apex);
             let apex_resume_vx = u.vx * 0.65;
             if hit_apex {
                 u.apex_skill_armed = false;
+                if hit_ceiling_apex {
+                    u.y = ceil_y;
+                }
                 self.play_active_skill(assets, Some(apex_resume_vx));
                 return true;
             }
@@ -1030,6 +1089,21 @@ mod tests {
             }
         }
         assert!(saw_apex_skill);
+        assert!(!g.skill_rings.is_empty());
+
+        // Ceiling-bounce apex: hard upward launch touching top edge still triggers apex skill
+        g.unit.x = 640.0;
+        g.unit.y = 140.0;
+        g.launch_unit(&assets, 120.0, -760.0);
+        let mut saw_ceil_apex = false;
+        for _ in 0..40 {
+            g.step(&assets, 0.02, false);
+            if g.unit.phase == PetPhase::SkillReady {
+                saw_ceil_apex = true;
+                break;
+            }
+        }
+        assert!(saw_ceil_apex);
 
         // 2D Roaming: verify autonomous stroll moves in both X and Y
         g.auto_roam = true;

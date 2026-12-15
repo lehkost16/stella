@@ -915,6 +915,15 @@ impl Renderer {
                 h: 310.0,
             });
         }
+        for rg in &g.skill_rings {
+            let pad = rg.max_r + 18.0;
+            include(LogicalRect {
+                x: rg.x - pad,
+                y: rg.y - pad,
+                w: pad * 2.0,
+                h: pad * 2.0,
+            });
+        }
         for pt in &g.particles {
             include(LogicalRect {
                 x: pt.x - 20.0,
@@ -1017,7 +1026,32 @@ impl Renderer {
             }
         }
 
-        // 2. Crisp 5x5 Pixel-Art Particles
+        // 2. Crisp Pixel Skill Burst Rings + 8 Compass Pixel Shards (zero blurry light pollution)
+        const SHARD: [&str; 3] = [".#.", "###", ".#."];
+        for rg in &g.skill_rings {
+            let p = (rg.t / rg.max_t.max(0.01)).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - p) * (1.0 - p);
+            let rad = rg.start_r + (rg.max_r - rg.start_r) * ease;
+            let al = (1.0 - p).powf(0.85);
+            if let Some(ep) = ellipse_path(rg.x, rg.y, rad, rad) {
+                let st = Stroke {
+                    width: if rg.shards { 2.4 * (1.0 - p * 0.45) } else { 1.6 },
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&ep, &paint_solid(with_alpha(rg.color, al * 0.9)), &st, xf, None);
+            }
+            if rg.shards {
+                let rot_off = p * 0.45;
+                for k in 0..8 {
+                    let ang = (k as f32) * std::f32::consts::FRAC_PI_4 + rot_off;
+                    let sx = rg.x + ang.cos() * (rad + 4.0);
+                    let sy = rg.y + ang.sin() * (rad + 4.0);
+                    draw_pixel_bitmap(pm, sx, sy, 2.0, &SHARD, with_alpha(rg.color, al), xf);
+                }
+            }
+        }
+
+        // 2b. Crisp 5x5 Pixel-Art Particles
         for pt in &g.particles {
             draw_pixel_particle(pm, pt, xf);
         }

@@ -132,7 +132,7 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
 
     let mut renderer = Renderer::new();
 
-    // Panel 1 (Top-Left, Light): Nagato Yuki Crisp Pure-Pixel Skill Cast (skill_ready + pixel sparks)
+    // Panel 1 (Top-Left, Light): Nagato Yuki Crisp Pure-Pixel Skill Cast + Expanding Pixel Ring
     {
         let mut g = PetEngine::new(assets, cw, ch);
         g.unit.char_idx = idx_nagato;
@@ -140,13 +140,15 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
         g.unit.y = g.floor_y();
         assets.ensure_unit(idx_nagato);
         g.play_active_skill(assets, None);
+        for _ in 0..6 {
+            g.step(assets, 0.03, false);
+        }
         g.unit.phase_t = 0.52;
-        g.step(assets, 0.03, false);
         let ui = UiState::new();
         renderer.render_scene(&mut pm, assets, &g, &ui, false, dpr, (0.0, 0.0));
     }
 
-    // Panel 2 (Top-Right, Light): Phiria Pure-Pixel Skill Cast + Hover Dock on ⚡
+    // Panel 2 (Top-Right, Light): Phiria Pure-Pixel Skill Cast + Crisp Pixel Ring + Hover Dock on ⚡
     {
         let mut g = PetEngine::new(assets, cw, ch);
         g.unit.char_idx = idx_phiria;
@@ -156,6 +158,9 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
         g.auto_skill = true;
         assets.ensure_unit(idx_phiria);
         g.play_active_skill(assets, None);
+        for _ in 0..4 {
+            g.step(assets, 0.03, false);
+        }
         g.unit.phase_t = 0.28;
         let ui = UiState {
             hovered: true,
