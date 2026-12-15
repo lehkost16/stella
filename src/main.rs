@@ -124,14 +124,14 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
         None,
     );
 
-    // 6-element showcase: Light row tests Thunder/Water/Light contrast; Dark row tests Fire/Wind/Dark.
+    // 6 Elements x 6 Skill Shapes showcase (Light row: Thunder+Burst, Water+Buff, Light+Orbit; Dark row: Fire+Front, Wind+Heal, Dark+Target).
     let panels: [(&str, bool, usize, f32, bool, (f32, f32)); 6] = [
-        ("fox_oracle", false, 7, 0.42, true, (0.0, 0.0)),       // Thunder (Light bg + dock ⚡ + 151px cap)
-        ("nagato_yuki", false, 8, 0.50, false, (cw, 0.0)),      // Water (Light bg + double ripple)
-        ("ruin_girl", false, 6, 0.44, false, (cw * 2.0, 0.0)),  // Light (Light bg + halo rays)
-        ("clarisse", true, 6, 0.46, false, (0.0, ch)),          // Fire (Dark bg + rising embers)
-        ("wind_oracle", true, 6, 0.36, false, (cw, ch)),        // Wind (Dark bg + twin slash arcs)
-        ("dimension_witch", true, 6, 0.44, false, (cw * 2.0, ch)), // Dark (Dark bg + arcane octagram + 125px cap)
+        ("fox_oracle", false, 7, 0.42, true, (0.0, 0.0)),           // Thunder + Burst (Light bg + dock ⚡)
+        ("drawing_witch", false, 7, 0.44, false, (cw, 0.0)),        // Water + Buff (Light bg + rising ↑ rings)
+        ("ruin_girl", false, 7, 0.44, false, (cw * 2.0, 0.0)),      // Light + Orbit (Light bg + 3 multiballs)
+        ("clarisse", true, 5, 0.46, false, (0.0, ch)),              // Fire + Front (Dark bg + forward crescent)
+        ("wind_oracle", true, 8, 0.36, false, (cw, ch)),            // Wind + Heal (Dark bg + rising '+' wave)
+        ("dimension_witch", true, 7, 0.44, false, (cw * 2.0, ch)),  // Dark + Target (Dark bg + lock reticle)
     ];
 
     let mut renderer = Renderer::new();

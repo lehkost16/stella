@@ -40,6 +40,29 @@ impl Element {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillShape {
+    Front,
+    Target,
+    Burst,
+    Heal,
+    Orbit,
+    Buff,
+}
+
+impl SkillShape {
+    pub fn from_pattern(pat: &str) -> Self {
+        match pat {
+            "atk_front" | "atk_front_back" | "atk_go_direction" => Self::Front,
+            "atk_nearest" | "atk_hit" | "atk_common" => Self::Target,
+            "atk_surround" | "atk_field" => Self::Burst,
+            "heal" | "regene" => Self::Heal,
+            "multi_ball" | "multi_bomb" => Self::Orbit,
+            _ => Self::Buff,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeqKind {
     Loop,
     Once,
@@ -128,6 +151,7 @@ pub struct CharMeta {
     pub name_jp: String,
     pub title_jp: String,
     pub elem: Element,
+    pub skill_shape: SkillShape,
     pub has_special: bool,
     pub curated_lines: Vec<String>,
 }
@@ -328,6 +352,7 @@ impl AssetStore {
                 name_jp: cols[2].to_string(),
                 title_jp: cols[3].to_string(),
                 elem: Element::from_i32(cols[4].parse().unwrap_or(0)),
+                skill_shape: SkillShape::from_pattern(cols[11]),
                 has_special: cols[6] != "0",
                 curated_lines,
             });

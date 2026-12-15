@@ -1,4 +1,4 @@
-use crate::assets::{AssetStore, Element, UnitSeq};
+use crate::assets::{AssetStore, Element, SkillShape, UnitSeq};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,8 @@ pub enum FxKind {
     WindLeaf,
     LightCross,
     DarkMoon,
+    HealPlus,
+    BuffArrow,
 }
 
 pub fn elem_fx_kind(elem: Element) -> FxKind {
@@ -106,7 +108,9 @@ pub struct Particle {
 #[derive(Debug, Clone, Copy)]
 pub struct SkillRing {
     pub elem: Element,
-    pub layer: u8, // 0 = primary elemental burst, 1 = secondary inner/echo ring
+    pub shape: SkillShape,
+    pub layer: u8, // 0 = primary motif, 1 = secondary echo / lock-flash / inner wave
+    pub facing_left: bool,
     pub x: f32,
     pub y: f32,
     pub t: f32,
@@ -265,6 +269,21 @@ impl PetEngine {
         accent: bool,
         boost: f32,
     ) {
+        self.spawn_fx_arc(x, y, count, kind, elem, accent, boost, 0.0, std::f32::consts::TAU);
+    }
+
+    fn spawn_fx_arc(
+        &mut self,
+        x: f32,
+        y: f32,
+        count: usize,
+        kind: FxKind,
+        elem: Element,
+        accent: bool,
+        boost: f32,
+        ang_lo: f32,
+        ang_hi: f32,
+    ) {
         let (spd_mul, vy_bias, grav, swirl, life_lo, life_hi, px) = match kind {
             FxKind::FireEmber => (0.95, -46.0, -110.0, 0.0, 0.42, 0.78, 2.0),
             FxKind::WaterDrop => (0.92, -52.0, 125.0, 0.0, 0.48, 0.82, 2.0),
@@ -272,6 +291,8 @@ impl PetEngine {
             FxKind::WindLeaf => (1.02, -24.0, -16.0, 3.0, 0.56, 0.94, 2.0),
             FxKind::LightCross => (0.85, -22.0, -18.0, 0.0, 0.50, 0.88, 1.5),
             FxKind::DarkMoon => (0.86, -18.0, -36.0, -1.35, 0.54, 0.92, 2.0),
+            FxKind::HealPlus => (0.52, -48.0, -44.0, 0.0, 0.58, 0.94, 1.5),
+            FxKind::BuffArrow => (0.36, -86.0, -56.0, 0.0, 0.50, 0.86, 2.0),
             FxKind::Orb => {
                 let g = if matches!(elem, Element::Water | Element::Dark) {
                     -24.0
@@ -282,11 +303,12 @@ impl PetEngine {
             }
             FxKind::Spark | FxKind::Star => (1.0, -34.0, 78.0, 0.0, 0.40, 0.78, 2.0),
         };
+        let is_directional = (ang_hi - ang_lo) < std::f32::consts::TAU - 0.01;
         for _ in 0..count {
             if self.particles.len() >= 72 {
                 self.particles.remove(0);
             }
-            let ang = self.randf(0.0, std::f32::consts::TAU);
+            let ang = self.randf(ang_lo, ang_hi);
             let spd = self.randf(28.0, 94.0) * boost * spd_mul;
             let max_life = self.randf(life_lo, life_hi);
             // Spawn skill bursts slightly outside the sprite core so pixel faces stay unobstructed.
@@ -297,14 +319,21 @@ impl PetEngine {
             };
             let dx = ang.cos() * r0;
             let dy = ang.sin() * r0;
+            let (vx, vy) = if matches!(kind, FxKind::BuffArrow | FxKind::HealPlus) {
+                (ang.cos() * spd * 0.55, vy_bias - self.randf(0.0, 28.0))
+            } else if is_directional {
+                (ang.cos() * spd * 1.18, ang.sin() * spd * 1.18 + vy_bias * 0.35)
+            } else {
+                (ang.cos() * spd, ang.sin() * spd + vy_bias)
+            };
             self.particles.push(Particle {
                 kind,
                 elem,
                 accent,
                 x: x + dx,
                 y: y + dy,
-                vx: ang.cos() * spd,
-                vy: ang.sin() * spd + vy_bias,
+                vx,
+                vy,
                 grav,
                 swirl,
                 life: max_life,
@@ -548,135 +577,290 @@ impl PetEngine {
         self.speech.text.clear();
         self.unit.squash_t = 0.9;
 
-        let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
+        let (ux, uy, ci, fl) = (
+            self.unit.x,
+            self.unit.y,
+            self.unit.char_idx,
+            self.unit.facing_left,
+        );
         if let Some(m) = assets.chars.get(ci) {
             let elem = m.elem;
+            let shape = m.skill_shape;
+            let glyph = elem_fx_kind(elem);
             let cy = uy - 24.0;
-            // Compact crisp 6-element pixel burst rings + matching pixel glyphs (zero blurry glow).
-            match elem {
-                Element::Fire => {
+            // 6 Elements x 6 Original Skill Archetypes = 36 distinct crisp pure-pixel choreographies.
+            match shape {
+                SkillShape::Burst => match elem {
+                    Element::Fire => {
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 0,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.44,
+                            start_r: 14.0,
+                            max_r: 76.0,
+                        });
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 1,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.30,
+                            start_r: 8.0,
+                            max_r: 48.0,
+                        });
+                        self.spawn_fx(ux, cy, 11, glyph, elem, false, 1.12);
+                        self.spawn_fx(ux, cy - 4.0, 6, FxKind::Spark, elem, true, 1.02);
+                    }
+                    Element::Water => {
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 0,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.50,
+                            start_r: 14.0,
+                            max_r: 78.0,
+                        });
+                        self.spawn_fx(ux, cy, 10, glyph, elem, false, 1.04);
+                        self.spawn_fx(ux, cy - 2.0, 8, FxKind::Orb, elem, true, 0.86);
+                    }
+                    Element::Thunder => {
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 0,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.38,
+                            start_r: 16.0,
+                            max_r: 78.0,
+                        });
+                        self.spawn_fx(ux, cy, 12, glyph, elem, false, 1.16);
+                        self.spawn_fx(ux, cy, 6, FxKind::Spark, elem, true, 1.22);
+                    }
+                    Element::Wind => {
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 0,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.46,
+                            start_r: 16.0,
+                            max_r: 78.0,
+                        });
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 1,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.38,
+                            start_r: 10.0,
+                            max_r: 52.0,
+                        });
+                        self.spawn_fx(ux, cy, 12, glyph, elem, false, 1.08);
+                        self.spawn_fx(ux, cy, 6, FxKind::Spark, elem, true, 0.94);
+                    }
+                    Element::Light => {
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 0,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.48,
+                            start_r: 14.0,
+                            max_r: 76.0,
+                        });
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 1,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.34,
+                            start_r: 8.0,
+                            max_r: 46.0,
+                        });
+                        self.spawn_fx(ux, cy, 10, glyph, elem, false, 1.0);
+                        self.spawn_fx(ux, cy - 4.0, 7, FxKind::Star, elem, true, 0.94);
+                    }
+                    Element::Dark => {
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 0,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.48,
+                            start_r: 16.0,
+                            max_r: 82.0,
+                        });
+                        self.skill_rings.push(SkillRing {
+                            elem,
+                            shape,
+                            layer: 1,
+                            facing_left: fl,
+                            x: ux,
+                            y: cy,
+                            t: 0.0,
+                            max_t: 0.36,
+                            start_r: 10.0,
+                            max_r: 50.0,
+                        });
+                        self.spawn_fx(ux, cy, 10, glyph, elem, false, 1.05);
+                        self.spawn_fx(ux, cy, 7, FxKind::Orb, elem, true, 0.92);
+                    }
+                },
+                SkillShape::Front => {
+                    let base_a = if fl { std::f32::consts::PI } else { 0.0 };
                     self.skill_rings.push(SkillRing {
                         elem,
+                        shape,
                         layer: 0,
+                        facing_left: fl,
                         x: ux,
                         y: cy,
                         t: 0.0,
                         max_t: 0.44,
-                        start_r: 14.0,
-                        max_r: 76.0,
-                    });
-                    self.skill_rings.push(SkillRing {
-                        elem,
-                        layer: 1,
-                        x: ux,
-                        y: cy,
-                        t: 0.0,
-                        max_t: 0.30,
-                        start_r: 8.0,
-                        max_r: 48.0,
-                    });
-                    self.spawn_fx(ux, cy, 11, FxKind::FireEmber, elem, false, 1.12);
-                    self.spawn_fx(ux, cy - 4.0, 6, FxKind::Spark, elem, true, 1.02);
-                }
-                Element::Water => {
-                    self.skill_rings.push(SkillRing {
-                        elem,
-                        layer: 0,
-                        x: ux,
-                        y: cy,
-                        t: 0.0,
-                        max_t: 0.50,
-                        start_r: 14.0,
-                        max_r: 78.0,
-                    });
-                    self.spawn_fx(ux, cy, 10, FxKind::WaterDrop, elem, false, 1.04);
-                    self.spawn_fx(ux, cy - 2.0, 8, FxKind::Orb, elem, true, 0.86);
-                }
-                Element::Thunder => {
-                    self.skill_rings.push(SkillRing {
-                        elem,
-                        layer: 0,
-                        x: ux,
-                        y: cy,
-                        t: 0.0,
-                        max_t: 0.38,
-                        start_r: 16.0,
-                        max_r: 78.0,
-                    });
-                    self.spawn_fx(ux, cy, 12, FxKind::ThunderBolt, elem, false, 1.16);
-                    self.spawn_fx(ux, cy, 6, FxKind::Spark, elem, true, 1.22);
-                }
-                Element::Wind => {
-                    self.skill_rings.push(SkillRing {
-                        elem,
-                        layer: 0,
-                        x: ux,
-                        y: cy,
-                        t: 0.0,
-                        max_t: 0.46,
                         start_r: 16.0,
                         max_r: 78.0,
                     });
                     self.skill_rings.push(SkillRing {
                         elem,
+                        shape,
                         layer: 1,
+                        facing_left: fl,
                         x: ux,
                         y: cy,
                         t: 0.0,
-                        max_t: 0.38,
+                        max_t: 0.32,
                         start_r: 10.0,
                         max_r: 52.0,
                     });
-                    self.spawn_fx(ux, cy, 12, FxKind::WindLeaf, elem, false, 1.08);
-                    self.spawn_fx(ux, cy, 6, FxKind::Spark, elem, true, 0.94);
+                    self.spawn_fx_arc(
+                        ux,
+                        cy,
+                        11,
+                        glyph,
+                        elem,
+                        false,
+                        1.18,
+                        base_a - 0.85,
+                        base_a + 0.85,
+                    );
+                    self.spawn_fx_arc(
+                        ux,
+                        cy,
+                        6,
+                        FxKind::Spark,
+                        elem,
+                        true,
+                        1.10,
+                        base_a - 0.65,
+                        base_a + 0.65,
+                    );
                 }
-                Element::Light => {
+                SkillShape::Target => {
+                    // Contracting 4-corner lock-on reticle; lock-confirmed diamond fires at t = 0.18s.
                     self.skill_rings.push(SkillRing {
                         elem,
+                        shape,
                         layer: 0,
+                        facing_left: fl,
                         x: ux,
                         y: cy,
                         t: 0.0,
-                        max_t: 0.48,
+                        max_t: 0.42,
+                        start_r: 76.0,
+                        max_r: 42.0,
+                    });
+                    self.spawn_fx(ux, cy, 8, glyph, elem, false, 0.96);
+                    self.spawn_fx(ux, cy, 5, FxKind::Spark, elem, true, 1.05);
+                }
+                SkillShape::Heal => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        shape,
+                        layer: 0,
+                        facing_left: fl,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.56,
+                        start_r: 18.0,
+                        max_r: 68.0,
+                    });
+                    self.spawn_fx(ux, cy + 4.0, 8, FxKind::HealPlus, elem, true, 0.92);
+                    self.spawn_fx(ux, cy, 8, glyph, elem, false, 0.88);
+                }
+                SkillShape::Orbit => {
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        shape,
+                        layer: 0,
+                        facing_left: fl,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.66,
+                        start_r: 26.0,
+                        max_r: 58.0,
+                    });
+                    self.skill_rings.push(SkillRing {
+                        elem,
+                        shape,
+                        layer: 1,
+                        facing_left: fl,
+                        x: ux,
+                        y: cy,
+                        t: 0.0,
+                        max_t: 0.54,
                         start_r: 14.0,
-                        max_r: 76.0,
+                        max_r: 40.0,
                     });
-                    self.skill_rings.push(SkillRing {
-                        elem,
-                        layer: 1,
-                        x: ux,
-                        y: cy,
-                        t: 0.0,
-                        max_t: 0.34,
-                        start_r: 8.0,
-                        max_r: 46.0,
-                    });
-                    self.spawn_fx(ux, cy, 10, FxKind::LightCross, elem, false, 1.0);
-                    self.spawn_fx(ux, cy - 4.0, 7, FxKind::Star, elem, true, 0.94);
+                    self.spawn_fx(ux, cy, 9, glyph, elem, false, 0.98);
+                    self.spawn_fx(ux, cy, 6, FxKind::Orb, elem, true, 0.90);
                 }
-                Element::Dark => {
+                SkillShape::Buff => {
                     self.skill_rings.push(SkillRing {
                         elem,
+                        shape,
                         layer: 0,
+                        facing_left: fl,
                         x: ux,
                         y: cy,
                         t: 0.0,
-                        max_t: 0.48,
-                        start_r: 16.0,
-                        max_r: 82.0,
+                        max_t: 0.54,
+                        start_r: 32.0,
+                        max_r: 52.0,
                     });
-                    self.skill_rings.push(SkillRing {
-                        elem,
-                        layer: 1,
-                        x: ux,
-                        y: cy,
-                        t: 0.0,
-                        max_t: 0.36,
-                        start_r: 10.0,
-                        max_r: 50.0,
-                    });
-                    self.spawn_fx(ux, cy, 10, FxKind::DarkMoon, elem, false, 1.05);
-                    self.spawn_fx(ux, cy, 7, FxKind::Orb, elem, true, 0.92);
+                    self.spawn_fx(ux, cy + 8.0, 9, FxKind::BuffArrow, elem, true, 0.94);
+                    self.spawn_fx(ux, cy + 4.0, 7, glyph, elem, false, 0.90);
                 }
             }
         }
@@ -855,15 +1039,24 @@ impl PetEngine {
 
         let ph = self.unit.phase;
         if ph == PetPhase::SkillReady {
-            let (ux, uy, ci) = (self.unit.x, self.unit.y - 24.0, self.unit.char_idx);
+            let (ux, uy, ci, fl) = (
+                self.unit.x,
+                self.unit.y - 24.0,
+                self.unit.char_idx,
+                self.unit.facing_left,
+            );
             if prev_phase_t < 0.18 && self.unit.phase_t >= 0.18 {
                 if let Some(m) = assets.chars.get(ci) {
                     let elem = m.elem;
-                    match elem {
-                        Element::Water => {
+                    let shape = m.skill_shape;
+                    let glyph = elem_fx_kind(elem);
+                    match shape {
+                        SkillShape::Burst if elem == Element::Water => {
                             self.skill_rings.push(SkillRing {
                                 elem,
+                                shape,
                                 layer: 1,
+                                facing_left: fl,
                                 x: ux,
                                 y: uy,
                                 t: 0.0,
@@ -873,10 +1066,12 @@ impl PetEngine {
                             });
                             self.spawn_fx(ux, uy, 4, FxKind::Orb, elem, true, 0.78);
                         }
-                        Element::Thunder => {
+                        SkillShape::Burst if elem == Element::Thunder => {
                             self.skill_rings.push(SkillRing {
                                 elem,
+                                shape,
                                 layer: 1,
+                                facing_left: fl,
                                 x: ux,
                                 y: uy,
                                 t: 0.0,
@@ -886,14 +1081,78 @@ impl PetEngine {
                             });
                             self.spawn_fx(ux, uy, 5, FxKind::ThunderBolt, elem, true, 1.14);
                         }
+                        SkillShape::Front => {
+                            let base_a = if fl { std::f32::consts::PI } else { 0.0 };
+                            self.spawn_fx_arc(
+                                ux,
+                                uy,
+                                5,
+                                glyph,
+                                elem,
+                                true,
+                                1.12,
+                                base_a - 0.75,
+                                base_a + 0.75,
+                            );
+                        }
+                        SkillShape::Target => {
+                            self.skill_rings.push(SkillRing {
+                                elem,
+                                shape,
+                                layer: 1,
+                                facing_left: fl,
+                                x: ux,
+                                y: uy,
+                                t: 0.0,
+                                max_t: 0.34,
+                                start_r: 22.0,
+                                max_r: 64.0,
+                            });
+                            self.spawn_fx(ux, uy, 6, glyph, elem, true, 1.12);
+                        }
+                        SkillShape::Heal => {
+                            self.skill_rings.push(SkillRing {
+                                elem,
+                                shape,
+                                layer: 1,
+                                facing_left: fl,
+                                x: ux,
+                                y: uy,
+                                t: 0.0,
+                                max_t: 0.46,
+                                start_r: 12.0,
+                                max_r: 54.0,
+                            });
+                            self.spawn_fx(ux, uy, 5, FxKind::HealPlus, elem, true, 0.88);
+                        }
+                        SkillShape::Buff => {
+                            self.skill_rings.push(SkillRing {
+                                elem,
+                                shape,
+                                layer: 1,
+                                facing_left: fl,
+                                x: ux,
+                                y: uy,
+                                t: 0.0,
+                                max_t: 0.46,
+                                start_r: 24.0,
+                                max_r: 44.0,
+                            });
+                            self.spawn_fx(ux, uy + 4.0, 5, FxKind::BuffArrow, elem, true, 0.90);
+                        }
                         _ => {
-                            self.spawn_fx(ux, uy, 5, elem_fx_kind(elem), elem, true, 0.90);
+                            self.spawn_fx(ux, uy, 5, glyph, elem, true, 0.90);
                         }
                     }
                 }
             } else if prev_phase_t < 0.44 && self.unit.phase_t >= 0.44 {
                 if let Some(m) = assets.chars.get(ci) {
-                    self.spawn_fx(ux, uy, 4, elem_fx_kind(m.elem), m.elem, false, 0.85);
+                    let kind = match m.skill_shape {
+                        SkillShape::Heal => FxKind::HealPlus,
+                        SkillShape::Buff => FxKind::BuffArrow,
+                        _ => elem_fx_kind(m.elem),
+                    };
+                    self.spawn_fx(ux, uy, 4, kind, m.elem, false, 0.85);
                 }
             }
         }
@@ -1276,21 +1535,36 @@ mod tests {
         assert!(saw_apex_skill);
         assert!(!g.skill_rings.is_empty());
         assert_eq!(g.skill_rings[0].elem, Element::Fire);
+        assert_eq!(g.skill_rings[0].shape, SkillShape::Front);
         assert!(g.particles.iter().any(|p| p.kind == FxKind::FireEmber && p.grav < 0.0));
 
-        // Verify distinct elemental ring choreography & glyph dispatch (e.g. Water echo ripple)
-        let nagato = assets.find_by_dev("nagato_yuki").expect("nagato_yuki");
-        g.set_char(&assets, nagato);
+        // Verify distinct (Element x SkillShape) choreography: Water+Burst echo ripple & Wind+Heal rising '+'
+        let sonia = assets.find_by_dev("brown_fighter").expect("brown_fighter");
+        g.set_char(&assets, sonia);
         g.particles.clear();
         g.skill_rings.clear();
         assert!(g.play_active_skill(&assets, None));
         assert_eq!(g.skill_rings.len(), 1);
         assert_eq!(g.skill_rings[0].elem, Element::Water);
+        assert_eq!(g.skill_rings[0].shape, SkillShape::Burst);
         assert!(g.particles.iter().any(|p| p.kind == FxKind::WaterDrop && p.grav > 0.0));
         for _ in 0..10 {
             g.step(&assets, 0.02, false);
         }
         assert!(g.skill_rings.iter().any(|r| r.elem == Element::Water && r.layer == 1));
+
+        let phiria = assets.find_by_dev("wind_oracle").expect("wind_oracle");
+        g.set_char(&assets, phiria);
+        g.particles.clear();
+        g.skill_rings.clear();
+        assert!(g.play_active_skill(&assets, None));
+        assert_eq!(g.skill_rings[0].shape, SkillShape::Heal);
+        assert!(g.particles.iter().any(|p| p.kind == FxKind::HealPlus && p.grav < 0.0));
+
+        let marina = assets.find_by_dev("pirates_girl").expect("pirates_girl");
+        assert_eq!(assets.chars[marina].elem, Element::Fire);
+        assert_eq!(assets.chars[marina].skill_shape, SkillShape::Orbit);
+        assert_ne!(assets.chars[marina].skill_shape, assets.chars[clarisse].skill_shape);
         g.set_char(&assets, clarisse);
 
         // Ceiling-bounce apex: hard upward launch touching top edge still triggers apex skill
