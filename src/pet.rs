@@ -8,6 +8,9 @@ use std::time::Duration;
 pub enum PetPhase {
     Idle,
     Stroll,
+    Nap,
+    HappyHop,
+    LookAround,
     DragMove,
     DragAim,
     PinballBounce,
@@ -30,6 +33,11 @@ pub enum FxKind {
     DarkMoon,
     HealPlus,
     BuffArrow,
+    SleepZ,
+    Heart,
+    MusicNote,
+    Question,
+    Exclaim,
 }
 
 pub fn elem_fx_kind(elem: Element) -> FxKind {
@@ -156,7 +164,6 @@ pub struct PetEngine {
     pub rotate_filter: i32,
     pub fullscreen_mode: bool,
     pub theme_dark: bool,
-    pub on_battery: bool,
 
     pub unit: PetUnit,
     pub particles: Vec<Particle>,
@@ -171,6 +178,8 @@ pub struct PetEngine {
 
     pub clock_t: f32,
     pub idle_chatter_t: f32,
+    pub hover_pet_t: f32,
+    pub pet_heart_cd: f32,
     rng: u64,
 }
 
@@ -186,7 +195,6 @@ impl PetEngine {
             rotate_filter: -1,
             fullscreen_mode: true,
             theme_dark: true,
-            on_battery: false,
             unit: PetUnit::default(),
             particles: Vec::new(),
             skill_rings: Vec::new(),
@@ -198,6 +206,8 @@ impl PetEngine {
             drag_grab_offset: (0.0, 0.0),
             clock_t: 0.0,
             idle_chatter_t: 24.0,
+            hover_pet_t: 0.0,
+            pet_heart_cd: 0.0,
             rng: 0x9e37_79b9_7f4a_7c15,
         };
         let idx = assets.find_by_dev("clarisse").unwrap_or(0);
@@ -231,7 +241,7 @@ impl PetEngine {
             PetPhase::SkillReady => UnitSeq::SkillReady,
             PetPhase::SpecialLand => UnitSeq::SpecialLand,
             PetPhase::SpecialPose => UnitSeq::SpecialPose,
-            PetPhase::Cheer => UnitSeq::Kachidoki,
+            PetPhase::Cheer | PetPhase::HappyHop => UnitSeq::Kachidoki,
             _ => UnitSeq::Neutral,
         }
     }
@@ -263,11 +273,7 @@ impl PetEngine {
     }
 
     fn idle_rest_secs(&mut self) -> f32 {
-        if self.on_battery {
-            self.randf(14.0, 26.0)
-        } else {
-            self.randf(5.5, 12.0)
-        }
+        self.randf(5.5, 12.0)
     }
 
     fn spawn_fx(
@@ -304,6 +310,11 @@ impl PetEngine {
             FxKind::DarkMoon => (0.86, -18.0, -36.0, -1.35, 0.54, 0.92, 2.0),
             FxKind::HealPlus => (0.52, -48.0, -44.0, 0.0, 0.58, 0.94, 1.5),
             FxKind::BuffArrow => (0.36, -86.0, -56.0, 0.0, 0.50, 0.86, 2.0),
+            FxKind::SleepZ => (0.20, -24.0, -8.0, 0.0, 1.25, 1.65, 1.8),
+            FxKind::Heart => (0.30, -34.0, -16.0, 0.0, 0.85, 1.15, 1.8),
+            FxKind::MusicNote => (0.40, -38.0, -12.0, 0.65, 0.85, 1.25, 1.8),
+            FxKind::Question => (0.12, -20.0, -4.0, 0.0, 0.95, 1.25, 1.8),
+            FxKind::Exclaim => (0.14, -56.0, 52.0, 0.0, 0.62, 0.78, 2.0),
             FxKind::Orb => {
                 let g = if matches!(elem, Element::Water | Element::Dark) {
                     -24.0
@@ -322,20 +333,47 @@ impl PetEngine {
             let ang = self.randf(ang_lo, ang_hi);
             let spd = self.randf(28.0, 94.0) * boost * spd_mul;
             let max_life = self.randf(life_lo, life_hi);
-            // Spawn skill bursts slightly outside the sprite core so pixel faces stay unobstructed.
-            let r0 = if boost >= 0.85 {
-                self.randf(16.0, 26.0)
+            let is_emote = matches!(
+                kind,
+                FxKind::SleepZ
+                    | FxKind::Heart
+                    | FxKind::MusicNote
+                    | FxKind::Question
+                    | FxKind::Exclaim
+            );
+            let (dx, dy, vx, vy) = if is_emote {
+                // Float emotes cleanly beside/above the character's head without obscuring their face.
+                let ex = if kind == FxKind::SleepZ {
+                    self.randf(12.0, 20.0)
+                } else {
+                    self.randf(-16.0, 16.0)
+                };
+                let ey = self.randf(-6.0, 2.0);
+                let evx = if kind == FxKind::SleepZ {
+                    self.randf(10.0, 18.0)
+                } else if kind == FxKind::MusicNote {
+                    self.randf(-22.0, 22.0)
+                } else {
+                    self.randf(-8.0, 8.0)
+                };
+                (ex, ey, evx, vy_bias)
             } else {
-                self.randf(4.0, 12.0)
-            };
-            let dx = ang.cos() * r0;
-            let dy = ang.sin() * r0;
-            let (vx, vy) = if matches!(kind, FxKind::BuffArrow | FxKind::HealPlus) {
-                (ang.cos() * spd * 0.55, vy_bias - self.randf(0.0, 28.0))
-            } else if is_directional {
-                (ang.cos() * spd * 1.18, ang.sin() * spd * 1.18 + vy_bias * 0.35)
-            } else {
-                (ang.cos() * spd, ang.sin() * spd + vy_bias)
+                // Spawn skill bursts slightly outside the sprite core so pixel faces stay unobstructed.
+                let r0 = if boost >= 0.85 {
+                    self.randf(16.0, 26.0)
+                } else {
+                    self.randf(4.0, 12.0)
+                };
+                let dx = ang.cos() * r0;
+                let dy = ang.sin() * r0;
+                let (vx, vy) = if matches!(kind, FxKind::BuffArrow | FxKind::HealPlus) {
+                    (ang.cos() * spd * 0.55, vy_bias - self.randf(0.0, 28.0))
+                } else if is_directional {
+                    (ang.cos() * spd * 1.18, ang.sin() * spd * 1.18 + vy_bias * 0.35)
+                } else {
+                    (ang.cos() * spd, ang.sin() * spd + vy_bias)
+                };
+                (dx, dy, vx, vy)
             };
             self.particles.push(Particle {
                 kind,
@@ -354,6 +392,23 @@ impl PetEngine {
         }
     }
 
+    fn spawn_emote(&mut self, assets: &AssetStore, kind: FxKind, y_off: f32) {
+        let elem = assets
+            .chars
+            .get(self.unit.char_idx)
+            .map(|m| m.elem)
+            .unwrap_or(Element::Fire);
+        let (ux, uy) = (self.unit.x, self.unit.y - y_off);
+        self.spawn_fx(ux, uy, 1, kind, elem, true, 0.5);
+    }
+
+    fn wake_from_nap(&mut self, assets: &AssetStore) {
+        if self.unit.phase == PetPhase::Nap {
+            self.unit.squash_t = 0.9;
+            self.spawn_emote(assets, FxKind::Exclaim, 54.0);
+        }
+    }
+
     pub fn hit_unit(&self, px: f32, py: f32) -> bool {
         let r = 26.0 * (SPRITE_SCALE / 3.0) + 12.0;
         let cy = self.unit.y - 18.0 * (SPRITE_SCALE / 3.0);
@@ -368,10 +423,10 @@ impl PetEngine {
     }
 
     pub fn speak_line(&mut self, assets: &AssetStore, first_only: bool) {
-        // Never overlap dialogue with an active special or skill cast.
+        // Never overlap dialogue with an active special, skill cast, or nap.
         if matches!(
             self.unit.phase,
-            PetPhase::SpecialLand | PetPhase::SpecialPose | PetPhase::SkillReady
+            PetPhase::SpecialLand | PetPhase::SpecialPose | PetPhase::SkillReady | PetPhase::Nap
         ) {
             return;
         }
@@ -397,6 +452,7 @@ impl PetEngine {
     }
 
     pub fn poke_unit(&mut self, assets: &AssetStore) {
+        let was_napping = self.unit.phase == PetPhase::Nap;
         match self.unit.phase {
             PetPhase::SpecialLand | PetPhase::SpecialPose => return,
             PetPhase::PinballBounce => {
@@ -412,8 +468,17 @@ impl PetEngine {
         self.unit.squash_t = 1.0;
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
-            self.spawn_fx(ux, uy - 34.0, 6, elem_fx_kind(m.elem), m.elem, false, 0.75);
+            self.spawn_fx(ux, uy - 34.0, 5, elem_fx_kind(m.elem), m.elem, false, 0.75);
         }
+        self.spawn_emote(
+            assets,
+            if was_napping {
+                FxKind::Exclaim
+            } else {
+                FxKind::Heart
+            },
+            54.0,
+        );
         self.speak_line(assets, false);
     }
 
@@ -421,6 +486,7 @@ impl PetEngine {
         if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
             return;
         }
+        self.wake_from_nap(assets);
         self.unit.vx = vx.clamp(-860.0, 860.0);
         self.unit.vy = vy.clamp(-860.0, 860.0);
         self.unit.phase = PetPhase::PinballBounce;
@@ -452,6 +518,10 @@ impl PetEngine {
     pub fn begin_drag_move(&mut self, px: f32, py: f32) {
         if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
             return;
+        }
+        if self.unit.phase == PetPhase::Nap {
+            let (ux, uy) = (self.unit.x, self.unit.y - 54.0);
+            self.spawn_fx(ux, uy, 1, FxKind::Exclaim, Element::Fire, true, 0.5);
         }
         self.drag_active = false;
         self.unit.resume_pinball_after_skill = false;
@@ -949,25 +1019,47 @@ impl PetEngine {
         }
     }
 
-    /// Adaptive sleep cadence: 60 FPS for action/FX, 30 FPS for calm strolling, exact sleep when idle.
+    /// Adaptive sleep cadence: 60 FPS for action/FX, 30 FPS for stroll/hop, 20 FPS for look-around,
+    /// 15 FPS for cozy nap, and exact kernel sleep when calm idle.
     pub fn next_tick_delay(&self, hold_for_hover: bool) -> Duration {
         let speech_fading = self.speech.t > 0.0
             && (self.speech.t < 0.40 || (self.speech.max_t - self.speech.t) < 0.16);
-        let active_fx = !self.particles.is_empty()
-            || !self.skill_rings.is_empty()
+        let active_fx = !self.skill_rings.is_empty()
             || self.drag_active
             || self.unit.squash_t > 0.0
             || speech_fading
-            || !matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll);
+            || !matches!(
+                self.unit.phase,
+                PetPhase::Idle | PetPhase::Stroll | PetPhase::Nap | PetPhase::HappyHop | PetPhase::LookAround
+            );
         if active_fx {
             return Duration::from_millis(16);
         }
-        if self.unit.phase == PetPhase::Stroll {
-            // Walk sprite cycles at ~8-12 FPS; 30 FPS keeps movement smooth while halving compositor wakeups.
-            return Duration::from_millis(33);
+        if !self.particles.is_empty() {
+            // Gentle idle emotes (SleepZ/Heart/MusicNote/Question) look smooth at 30 FPS without 60Hz cost.
+            let fast_particles = self.particles.iter().any(|p| {
+                !matches!(
+                    p.kind,
+                    FxKind::SleepZ | FxKind::Heart | FxKind::MusicNote | FxKind::Question
+                )
+            });
+            return if fast_particles {
+                Duration::from_millis(16)
+            } else {
+                Duration::from_millis(33)
+            };
+        }
+        match self.unit.phase {
+            PetPhase::Stroll | PetPhase::HappyHop => return Duration::from_millis(33),
+            PetPhase::LookAround => return Duration::from_millis(50),
+            PetPhase::Nap => return Duration::from_millis(66),
+            _ => {}
         }
         // Calm idle: sleep until the earliest real timer (capped at 4s so live theme/power switches update).
         let mut wait_s = 4.0f32;
+        if hold_for_hover && self.pet_heart_cd <= 0.0 && self.hover_pet_t < 1.2 {
+            wait_s = wait_s.min((1.2 - self.hover_pet_t).max(0.05));
+        }
         if self.auto_roam && !hold_for_hover {
             wait_s = wait_s.min(self.unit.ai_timer.max(0.05));
         }
@@ -987,13 +1079,27 @@ impl PetEngine {
     pub fn step(&mut self, assets: &AssetStore, dt: f32, hold_for_hover: bool) -> bool {
         // Use wall_dt for real-time idle countdowns so multi-second kernel sleeps stay accurate.
         let wall_dt = dt.clamp(0.0, 10.0);
-        let dt = dt.clamp(0.0, 0.05);
+        let dt = dt.clamp(0.0, 0.07);
         self.clock_t += dt;
+        self.pet_heart_cd = (self.pet_heart_cd - wall_dt).max(0.0);
         let mut visual_changed = !self.particles.is_empty()
             || !self.skill_rings.is_empty()
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
             || self.drag_active;
+
+        // Gentle petting affection: calmly hovering over an idle pet pops a single cute pixel heart.
+        if hold_for_hover && self.unit.phase == PetPhase::Idle {
+            self.hover_pet_t += wall_dt;
+            if self.hover_pet_t >= 1.2 && self.pet_heart_cd <= 0.0 {
+                self.pet_heart_cd = 9.0;
+                self.unit.squash_t = 0.55;
+                self.spawn_emote(assets, FxKind::Heart, 52.0);
+                visual_changed = true;
+            }
+        } else if !hold_for_hover {
+            self.hover_pet_t = 0.0;
+        }
 
         self.skill_rings.retain_mut(|rg| {
             rg.t += dt;
@@ -1015,11 +1121,7 @@ impl PetEngine {
         if self.auto_roam {
             self.idle_chatter_t -= wall_dt;
             if self.idle_chatter_t <= 0.0 {
-                self.idle_chatter_t = if self.on_battery {
-                    self.randf(55.0, 90.0)
-                } else {
-                    self.randf(36.0, 62.0)
-                };
+                self.idle_chatter_t = self.randf(36.0, 62.0);
                 if self.speech.t <= 0.0
                     && matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll)
                 {
@@ -1232,6 +1334,57 @@ impl PetEngine {
             return true;
         }
 
+        if ph == PetPhase::Nap {
+            self.unit.ai_timer -= dt;
+            // Drift a crisp pixel 'Z' up-right every ~1.25s while softly breathing.
+            if prev_phase_t == 0.0
+                || ((prev_phase_t / 1.25).floor() < (self.unit.phase_t / 1.25).floor())
+            {
+                self.spawn_emote(assets, FxKind::SleepZ, 50.0);
+            }
+            if self.unit.ai_timer <= 0.0 {
+                let wait = self.idle_rest_secs();
+                self.unit.phase = PetPhase::Idle;
+                self.unit.phase_t = 0.0;
+                self.unit.squash_t = 0.45;
+                self.unit.ai_timer = wait;
+            }
+            return true;
+        }
+
+        if ph == PetPhase::HappyHop {
+            self.unit.ai_timer -= dt;
+            if prev_phase_t == 0.0
+                || (prev_phase_t < 0.72 && self.unit.phase_t >= 0.72)
+                || (prev_phase_t < 1.44 && self.unit.phase_t >= 1.44)
+            {
+                self.spawn_emote(assets, FxKind::MusicNote, 52.0);
+            }
+            if self.unit.ai_timer <= 0.0 {
+                let wait = self.idle_rest_secs();
+                self.unit.phase = PetPhase::Idle;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = wait;
+            }
+            return true;
+        }
+
+        if ph == PetPhase::LookAround {
+            self.unit.ai_timer -= dt;
+            if prev_phase_t < 0.65 && self.unit.phase_t >= 0.65 {
+                self.unit.facing_left = !self.unit.facing_left;
+            } else if prev_phase_t < 1.45 && self.unit.phase_t >= 1.45 {
+                self.unit.facing_left = !self.unit.facing_left;
+            }
+            if self.unit.ai_timer <= 0.0 {
+                let wait = self.idle_rest_secs();
+                self.unit.phase = PetPhase::Idle;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = wait;
+            }
+            return true;
+        }
+
         if ph == PetPhase::Cheer {
             self.unit.ai_timer -= dt;
             if self.unit.ai_timer <= 0.0 {
@@ -1360,9 +1513,27 @@ impl PetEngine {
         }
         let top_y = self.top_roam_y();
         if ph == PetPhase::Idle && self.unit.ai_timer <= 0.0 {
-            let roll = self.rand_u32() % 14;
-            if !self.on_battery && roll == 0 {
+            let roll = self.rand_u32() % 20;
+            if roll == 0 {
                 self.launch_random_pinball(assets);
+            } else if roll <= 4 {
+                // Cozy VPet nap with gentle breathing and floating pixel Z's.
+                self.unit.phase = PetPhase::Nap;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = self.randf(5.0, 8.5);
+                self.speech.t = 0.0;
+                self.speech.text.clear();
+            } else if roll <= 7 {
+                // Joyful in-place rhythmic mini-hops + floating musical notes.
+                self.unit.phase = PetPhase::HappyHop;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = self.randf(1.8, 2.5);
+            } else if roll <= 10 {
+                // Curious left-right glance with a pixel '?' emote.
+                self.unit.phase = PetPhase::LookAround;
+                self.unit.phase_t = 0.0;
+                self.unit.ai_timer = self.randf(2.0, 2.8);
+                self.spawn_emote(assets, FxKind::Question, 54.0);
             } else {
                 // Calm 2D roaming across the desktop (up/down/left/right/diagonal).
                 let margin_x = 42.0f32.min(self.stage_w * 0.25);
@@ -1405,11 +1576,22 @@ impl PetEngine {
                 u.y = fl_y;
                 u.stroll_vy = -u.stroll_vy.abs();
             }
+            // Occasional delicate pixel footstep puff while strolling.
+            let puff = u.trail_cd <= 0.0;
+            if puff {
+                u.trail_cd = 0.42;
+            }
+            let (ux, uy, ci) = (u.x, u.y, u.char_idx);
             if u.ai_timer <= 0.0 {
                 let wait = self.idle_rest_secs();
                 self.unit.phase = PetPhase::Idle;
                 self.unit.phase_t = 0.0;
                 self.unit.ai_timer = wait;
+            }
+            if puff {
+                if let Some(m) = assets.chars.get(ci) {
+                    self.spawn_fx(ux, uy - 4.0, 1, FxKind::Orb, m.elem, true, 0.22);
+                }
             }
             visual_changed = true;
         }
@@ -1627,7 +1809,7 @@ mod tests {
         }
         assert!(saw_ceil_apex);
 
-        // 2D Roaming: verify autonomous stroll moves in both X and Y
+        // 2D Roaming: verify autonomous idle eventually walks in both X and Y
         g.auto_roam = true;
         g.unit.x = 640.0;
         g.unit.y = g.floor_y();
@@ -1635,14 +1817,32 @@ mod tests {
         g.unit.ai_timer = 0.0;
         let (sx, sy) = (g.unit.x, g.unit.y);
         let mut moved_y = false;
-        for _ in 0..80 {
-            g.step(&assets, 0.03, false);
+        for _ in 0..800 {
+            if g.unit.phase == PetPhase::Idle {
+                g.unit.ai_timer = 0.0;
+            }
+            g.step(&assets, 0.04, false);
             if (g.unit.y - sy).abs() > 10.0 {
                 moved_y = true;
                 break;
             }
         }
         assert!(moved_y && (g.unit.x - sx).abs() > 1.0);
+
+        // VPet micro-behaviors: Nap ticks at low-power 15 FPS, emits SleepZ, and wakes with '!' on poke
+        g.particles.clear();
+        g.skill_rings.clear();
+        g.speech.t = 0.0;
+        g.unit.squash_t = 0.0;
+        g.unit.phase = PetPhase::Nap;
+        g.unit.phase_t = 0.0;
+        g.unit.ai_timer = 6.0;
+        assert_eq!(g.next_tick_delay(false), Duration::from_millis(66));
+        g.step(&assets, 0.06, false);
+        assert!(g.particles.iter().any(|p| p.kind == FxKind::SleepZ));
+        g.poke_unit(&assets);
+        assert_eq!(g.unit.phase, PetPhase::Cheer);
+        assert!(g.particles.iter().any(|p| p.kind == FxKind::Exclaim));
 
         // Adaptive tick cadence: 30 FPS while strolling, multi-second exact sleep when calm idle
         g.particles.clear();

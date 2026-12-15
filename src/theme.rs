@@ -175,36 +175,9 @@ fn theme_config_stamp() -> u128 {
     acc
 }
 
-#[cfg(target_os = "linux")]
-pub fn detect_on_battery() -> bool {
-    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
-        return false;
-    };
-    for ent in entries.flatten() {
-        let p = ent.path();
-        if let Ok(ty) = fs::read_to_string(p.join("type")) {
-            if ty.trim() == "Battery" {
-                if let Ok(st) = fs::read_to_string(p.join("status")) {
-                    if st.trim() == "Discharging" {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn detect_on_battery() -> bool {
-    false
-}
-
-/// Zero-fork watcher for system color-scheme and AC/battery power state.
+/// Zero-fork watcher that only re-queries system color-scheme when desktop config files change.
 pub struct SystemThemeWatcher {
     last_check: Instant,
-    last_power_check: Instant,
-    on_battery: bool,
     #[cfg(target_os = "linux")]
     last_stamp: u128,
 }
@@ -212,27 +185,12 @@ pub struct SystemThemeWatcher {
 impl SystemThemeWatcher {
     pub fn new() -> (Self, bool) {
         let dark = detect_system_dark();
-        let now = Instant::now();
         let watcher = Self {
-            last_check: now,
-            last_power_check: now,
-            on_battery: detect_on_battery(),
+            last_check: Instant::now(),
             #[cfg(target_os = "linux")]
             last_stamp: theme_config_stamp(),
         };
         (watcher, dark)
-    }
-
-    pub fn on_battery(&self) -> bool {
-        self.on_battery
-    }
-
-    pub fn poll_on_battery(&mut self) -> bool {
-        if self.last_power_check.elapsed() >= Duration::from_secs(15) {
-            self.last_power_check = Instant::now();
-            self.on_battery = detect_on_battery();
-        }
-        self.on_battery
     }
 
     pub fn poll(&mut self) -> Option<bool> {

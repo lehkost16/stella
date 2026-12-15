@@ -336,6 +336,15 @@ const FX_LIGHT: [&str; 7] = [
 const FX_DARK: [&str; 5] = ["..###", ".##..", "##...", ".##..", "..###"];
 const FX_HEAL_PLUS: [&str; 6] = ["..##..", "..##..", "######", "######", "..##..", "..##.."];
 const FX_BUFF_ARROW: [&str; 5] = ["..#..", ".###.", "#.#.#", "..#..", "..#.."];
+const FX_SLEEP_Z: [&str; 5] = ["#####", "...#.", "..#..", ".#...", "#####"];
+const FX_HEART: [&str; 6] = [
+    ".##.##.", "#######", "#######", ".#####.", "..###..", "...#...",
+];
+const FX_MUSIC: [&str; 6] = ["..###.", "..#.##", "..#...", ".###..", "####..", ".##..."];
+const FX_QUESTION: [&str; 7] = [
+    ".###.", "#...#", "...#.", "..#..", "..#..", ".....", "..#..",
+];
+const FX_EXCLAIM: [&str; 7] = [".#.", "###", "###", ".#.", ".#.", "...", ".#."];
 
 fn elem_glyph_rows(elem: Element) -> (&'static [&'static str], f32) {
     match elem {
@@ -351,12 +360,45 @@ fn elem_glyph_rows(elem: Element) -> (&'static [&'static str], f32) {
 fn draw_pixel_particle(pm: &mut Pixmap, pt: &Particle, dark_theme: bool, xf: Transform) {
     let t = pt.life / pt.max_life.max(0.01);
     let al = if t < 0.3 { t / 0.3 } else { 1.0 };
-    let base = if pt.kind == FxKind::HealPlus {
-        heal_fx_color(dark_theme)
-    } else if pt.accent {
-        elem_fx_accent(pt.elem, dark_theme)
-    } else {
-        elem_fx_color(pt.elem, dark_theme)
+    let base = match pt.kind {
+        FxKind::HealPlus => heal_fx_color(dark_theme),
+        FxKind::SleepZ => {
+            if dark_theme {
+                Color::from_rgba8(136, 198, 255, 255)
+            } else {
+                Color::from_rgba8(56, 118, 212, 255)
+            }
+        }
+        FxKind::Heart => {
+            if dark_theme {
+                Color::from_rgba8(255, 116, 156, 255)
+            } else {
+                Color::from_rgba8(230, 62, 108, 255)
+            }
+        }
+        FxKind::MusicNote => {
+            if dark_theme {
+                Color::from_rgba8(122, 232, 204, 255)
+            } else {
+                Color::from_rgba8(30, 156, 132, 255)
+            }
+        }
+        FxKind::Question => {
+            if dark_theme {
+                Color::from_rgba8(255, 216, 86, 255)
+            } else {
+                Color::from_rgba8(212, 144, 16, 255)
+            }
+        }
+        FxKind::Exclaim => {
+            if dark_theme {
+                Color::from_rgba8(255, 126, 86, 255)
+            } else {
+                Color::from_rgba8(228, 72, 38, 255)
+            }
+        }
+        _ if pt.accent => elem_fx_accent(pt.elem, dark_theme),
+        _ => elem_fx_color(pt.elem, dark_theme),
     };
     let col = with_alpha(base, al);
     let rows: &[&str] = match pt.kind {
@@ -371,6 +413,11 @@ fn draw_pixel_particle(pm: &mut Pixmap, pt: &Particle, dark_theme: bool, xf: Tra
         FxKind::DarkMoon => &FX_DARK,
         FxKind::HealPlus => &FX_HEAL_PLUS,
         FxKind::BuffArrow => &FX_BUFF_ARROW,
+        FxKind::SleepZ => &FX_SLEEP_Z,
+        FxKind::Heart => &FX_HEART,
+        FxKind::MusicNote => &FX_MUSIC,
+        FxKind::Question => &FX_QUESTION,
+        FxKind::Exclaim => &FX_EXCLAIM,
     };
     draw_pixel_bitmap(pm, pt.x, pt.y, pt.px, rows, col, xf);
 }
@@ -1635,7 +1682,12 @@ impl Renderer {
                 .unwrap_or_else(|| elem_fx_color(Element::Fire, dark_theme));
 
             // Clean oval ground shadow following 2D feet (drops to floor during pinball jump)
-            let height_above = (sh_y - u.y).max(0.0);
+            let hop_lift = if u.phase == PetPhase::HappyHop {
+                (u.phase_t * 7.2).sin().abs() * 16.0
+            } else {
+                0.0
+            };
+            let height_above = (sh_y - u.y).max(0.0) + hop_lift;
             let air_k = (1.0 - height_above / 260.0).clamp(0.35, 1.0);
             let srx = 10.5 * SPRITE_SCALE * air_k;
             let sry = 3.3 * SPRITE_SCALE * air_k;
@@ -1681,6 +1733,10 @@ impl Renderer {
                     if let Some(f) = fr {
                         let walk_bob = if u.phase == PetPhase::Stroll {
                             -(u.phase_t * 14.0).sin().abs() * 1.6
+                        } else if u.phase == PetPhase::HappyHop {
+                            -(u.phase_t * 7.2).sin().abs() * 16.0
+                        } else if u.phase == PetPhase::Nap {
+                            1.5
                         } else if u.phase == PetPhase::DragMove {
                             -5.0
                         } else {
@@ -1690,6 +1746,16 @@ impl Renderer {
                         let (sx, sy) = if is_sp {
                             let sc = special_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy);
                             (sc, sc)
+                        } else if u.phase == PetPhase::Nap {
+                            let breath = (u.phase_t * 2.4).sin();
+                            (
+                                SPRITE_SCALE * (1.05 - 0.025 * breath),
+                                SPRITE_SCALE * (0.94 + 0.03 * breath),
+                            )
+                        } else if u.phase == PetPhase::HappyHop {
+                            let s = (u.phase_t * 7.2).sin().abs();
+                            let sq = (0.14 - s * 0.14).max(0.0);
+                            (SPRITE_SCALE * (1.0 + sq), SPRITE_SCALE * (1.0 - sq))
                         } else {
                             let base = if u.phase == PetPhase::SkillReady {
                                 skill_ready_draw_scale(f, SPRITE_SCALE, g.stage_h, &mut dy)
@@ -1703,10 +1769,16 @@ impl Renderer {
                                 (base, base)
                             }
                         };
-                        let rot_deg = if u.phase == PetPhase::PinballBounce {
-                            u.vy.atan2(u.vx) * 6.5
-                        } else {
-                            0.0
+                        let rot_deg = match u.phase {
+                            PetPhase::PinballBounce => u.vy.atan2(u.vx) * 6.5,
+                            PetPhase::Nap => 4.2 * (u.phase_t * 1.1).sin(),
+                            PetPhase::HappyHop => (u.phase_t * 7.2).cos() * 4.5,
+                            PetPhase::LookAround => {
+                                (if u.facing_left { -1.0 } else { 1.0 })
+                                    * 5.0
+                                    * (u.phase_t * 3.0).sin().abs()
+                            }
+                            _ => 0.0,
                         };
                         let flip = !is_sp && u.facing_left;
                         self.draw_pixel_sprite_frame(

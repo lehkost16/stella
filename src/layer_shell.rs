@@ -344,7 +344,6 @@ mod imp {
             let dt = now.duration_since(self.last_tick).as_secs_f32();
             self.last_tick = now;
 
-            self.engine.on_battery = self.theme_watcher.poll_on_battery();
             let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
             let hold = self.ui.hovered || self.ui.picker_open;
             let engine_dirty = self.engine.step(&self.assets, dt, hold) || pending_fired;
@@ -818,7 +817,6 @@ mod imp {
         let (theme_watcher, sys_dark) = SystemThemeWatcher::new();
         let mut engine = engine;
         engine.theme_dark = sys_dark;
-        engine.on_battery = theme_watcher.on_battery();
 
         let mut app = LayerApp {
             registry_state: RegistryState::new(&globals),

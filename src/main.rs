@@ -305,7 +305,6 @@ impl ApplicationHandler for App {
 
         if dt >= interval.as_secs_f32() {
             self.last_tick = now;
-            self.engine.on_battery = self.theme_watcher.poll_on_battery();
             let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
             let changed = self.engine.step(&self.assets, dt, hold) || pending_fired;
             self.sync_sprite();
@@ -606,7 +605,6 @@ fn main() {
     let (theme_watcher, sys_dark) = SystemThemeWatcher::new();
     let mut engine = engine;
     engine.theme_dark = sys_dark;
-    engine.on_battery = theme_watcher.on_battery();
     let event_loop = EventLoop::new().expect("create event loop");
     let mut app = App {
         assets,
