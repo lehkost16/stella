@@ -1,7 +1,12 @@
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::process::Command;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 fn config_dir() -> Option<PathBuf> {
@@ -132,6 +137,8 @@ pub fn detect_system_dark() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         Command::new("reg")
             .args([
                 "query",
@@ -139,6 +146,7 @@ pub fn detect_system_dark() -> bool {
                 "/v",
                 "AppsUseLightTheme",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .ok()
             .map(|o| {

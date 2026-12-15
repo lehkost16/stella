@@ -1599,6 +1599,27 @@ impl PetEngine {
     }
 
     pub fn default_state_path() -> PathBuf {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA").or_else(|_| std::env::var("LOCALAPPDATA"))
+            {
+                if !appdata.is_empty() {
+                    return PathBuf::from(appdata).join("stella").join("state.json");
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                if !home.is_empty() {
+                    return PathBuf::from(home)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("stella")
+                        .join("state.json");
+                }
+            }
+        }
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
                 return PathBuf::from(xdg).join("stella").join("state.json");
@@ -1871,7 +1892,7 @@ mod tests {
         // State JSON roundtrip
         g.set_char(&assets, fox);
         g.toggle_favorite(fox);
-        let tmp = PathBuf::from("/tmp/stella_solo_state.json");
+        let tmp = std::env::temp_dir().join("stella_solo_state.json");
         assert!(g.save_state(&assets, &tmp));
         let mut g2 = PetEngine::new(&assets, 1280.0, 720.0);
         assert!(g2.load_state(&assets, &tmp));

@@ -2,7 +2,10 @@
 
 Pure Rust native, cross-platform minimalist transparent pixel desktop companion (currently bundled with **234 playable ★5** World Flipper characters, extensible to additional sprite packs). Zero Qt, zero GTK, zero compositor hardcoding.
 
-- **Zero-Border 1:1 Physical-Pixel Wayland Overlay**: Native `wlr-layer-shell` + `wp_fractional_scale_v1` + `wp_viewporter` so original nearest-neighbor pixels and CJK text render 1:1 to physical display pixels with zero borders, zero tiling, and click-through everywhere outside the character. Falls back seamlessly to `winit + wgpu` on GNOME / X11 / macOS / Windows (or `--compact`).
+- **Zero-Border Cross-Platform Transparent Overlay**:
+  - **Linux (Wayland)**: Native `wlr-layer-shell` + `wp_fractional_scale_v1` + `wp_viewporter` (`1:1` physical pixels, zero borders, zero tiling, native `wl_region` click-through); falls back to `winit + wgpu` on GNOME/X11.
+  - **Windows 10/11**: Native `WS_EX_LAYERED` + `UpdateLayeredWindow` (`AC_SRC_ALPHA` per-pixel alpha transparency, automatic `alpha == 0` click-through, taskbar-hidden, zero console window flash, zero GPU/DX12 transparency issues).
+  - **macOS**: Native `winit + wgpu` Metal (`PostMultiplied` un-premultiplied compositing, shadowless overlay, CoreGraphics cursor click-through via `setIgnoresMouseEvents`).
 - **Automatic System Light/Dark Theme**: Reads the OS color scheme natively (FreeDesktop XDG Portal, `gsettings`, GTK/KDE configs, macOS/Windows) and tracks live system switches with zero idle overhead.
 - **Zero-Waste Performance**: Shaped text buffer caching, cropped frame caching, per-slot dirty-rect shm blitting, and adaptive 60 FPS (action/FX) / 30 FPS (stroll/hop) / 15–20 FPS (nap/look-around) / exact multi-second kernel sleep when idle.
 - **Minimalist VPet Companion**: Fixed-size solo pixel companion (`neutral`, `walk_front`, `skill_ready`, `kachidoki`, `special_land → special_pose`), cozy random VPet behaviors (napping with floating pixel `Z`, joyful hops with `♪`, curious glances with `?`, hover/click affection `♥`, wake-up `!`, subtle walking puffs), **36 tailored pure-pixel skill effects** (`6 elements × 6 original skill archetypes`: Front/Target/Burst/Heal/Orbit/Buff, zero oversized glow clutter), calm 2D desktop roaming, drag-to-place anywhere, right-drag slingshot pinball launch (auto-casts crisp `skill_ready` at the apex of high arcs, toggleable), curated short Japanese lines, sleek hover dock (`< • 角色名 > | ⚡ ↗ ↻ ×`), and a responsive 2-row translucent character drawer (up to 16 characters per page on wide desktops).
@@ -12,9 +15,16 @@ Pure Rust native, cross-platform minimalist transparent pixel desktop companion 
 cargo build --release
 cargo test
 
-# Install locally (~/.local/bin/stella + ~/.local/share/stella/assets)
+# Linux local install (~/.local/bin/stella + ~/.local/share/stella/assets)
 install -Dm755 target/release/stella ~/.local/bin/stella
 mkdir -p ~/.local/share/stella && cp -a assets ~/.local/share/stella/
+
+# Windows (PowerShell): keep assets/ beside stella.exe (or under %LOCALAPPDATA%\stella\assets)
+# cargo build --release
+# copy target\release\stella.exe dist\ && xcopy /E /I assets dist\assets
+
+# macOS: keep assets/ beside stella (or inside Stella.app/Contents/Resources/assets)
+# cargo build --release && ./target/release/stella
 
 stella                              # Borderless transparent desktop companion
 stella --compact                    # Compact movable window fallback

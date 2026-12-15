@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod assets;
 mod gpu;
 mod input;
@@ -49,11 +51,34 @@ fn resolve_assets_dir(override_dir: Option<&str>) -> Option<PathBuf> {
                 "../assets",
                 "../../assets",
                 "../share/stella/assets",
+                "../Resources/assets",
             ] {
                 let p = dir.join(rel);
                 if has_catalog(&p) {
                     return Some(p);
                 }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        for var in ["LOCALAPPDATA", "APPDATA"] {
+            if let Ok(base) = env::var(var) {
+                if !base.is_empty() {
+                    let p = PathBuf::from(base).join("stella").join("assets");
+                    if has_catalog(&p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = env::var("HOME") {
+            let p = PathBuf::from(home).join("Library/Application Support/stella/assets");
+            if has_catalog(&p) {
+                return Some(p);
             }
         }
     }
@@ -165,6 +190,33 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
     save_pixmap_png(&pm, out_path)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_cursor_logical() -> Option<(f32, f32)> {
+    #[repr(C)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const std::ffi::c_void);
+    }
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        Some((pt.x as f32, pt.y as f32))
+    }
+}
+
 struct App {
     assets: AssetStore,
     engine: PetEngine,
@@ -181,6 +233,8 @@ struct App {
     last_tick: Instant,
     cursor_pos: (f32, f32),
     input: InputController,
+    #[cfg(target_os = "macos")]
+    macos_hittest: bool,
 }
 
 impl App {
@@ -229,6 +283,19 @@ impl App {
             return;
         };
         pm.fill(Color::TRANSPARENT);
+        #[cfg(target_os = "windows")]
+        if self.ui.dock_alpha > 0.02 || self.ui.picker_open {
+            // Paint a 1/255 invisible bridge between pet feet and hover dock so WS_EX_LAYERED
+            // never triggers a spurious CursorLeft when moving from the pet onto the dock.
+            let bar = Renderer::dock_bar_rect(&self.engine);
+            let top = (self.engine.shadow_y() - 6.0).min(bar.y);
+            let h = (bar.y + bar.h - top).max(1.0);
+            if let Some(rect) = tiny_skia::Rect::from_xywh(bar.x, top, bar.w, h) {
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color(Color::from_rgba8(0, 0, 0, 1));
+                pm.fill_rect(rect, &paint, tiny_skia::Transform::from_scale(dpr, dpr), None);
+            }
+        }
         self.renderer.render_scene(
             pm,
             &self.assets,
@@ -257,7 +324,15 @@ impl ApplicationHandler for App {
                 let sf = mon.scale_factor();
                 let sz = mon.size().to_logical::<f32>(sf);
                 init_w = sz.width;
-                init_h = sz.height;
+                // Keep 1px shy of exact display height on Windows so DWM never forces opaque fullscreen.
+                #[cfg(target_os = "windows")]
+                {
+                    init_h = (sz.height - 1.0).max(260.0);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    init_h = sz.height;
+                }
                 init_pos = Some(mon.position());
             }
         }
@@ -265,14 +340,33 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title("Stella")
             .with_decorations(false)
-            .with_transparent(true)
+            .with_transparent(!cfg!(target_os = "windows"))
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_inner_size(LogicalSize::new(init_w, init_h));
 
+        #[cfg(target_os = "windows")]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs
+                .with_skip_taskbar(true)
+                .with_undecorated_shadow(false)
+        };
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs
+                .with_has_shadow(false)
+                .with_titlebar_transparent(true)
+                .with_movable_by_window_background(false)
+        };
+
         let win = Arc::new(event_loop.create_window(attrs).expect("create window"));
         if let Some(pos) = init_pos {
             win.set_outer_position(pos);
+        }
+        if let Some(t) = win.theme() {
+            self.engine.theme_dark = matches!(t, WinitTheme::Dark);
         }
         self.engine.set_stage_size(init_w, init_h);
         self.sync_sprite();
@@ -328,12 +422,43 @@ impl ApplicationHandler for App {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.engine.fullscreen_mode {
+            if let Some(win) = &self.window {
+                let hit = if self.input.is_pointer_grabbed() || self.ui.picker_open {
+                    true
+                } else if let (Some((gx, gy)), Ok(wpos)) =
+                    (macos_cursor_logical(), win.inner_position())
+                {
+                    let sf = win.scale_factor() as f32;
+                    let lx = gx - (wpos.x as f32 / sf);
+                    let ly = gy - (wpos.y as f32 / sf);
+                    self.renderer
+                        .interactive_rects(&self.engine, &self.ui)
+                        .iter()
+                        .any(|r| r.contains(lx, ly))
+                } else {
+                    false
+                };
+                if hit != self.macos_hittest {
+                    let _ = win.set_cursor_hittest(hit);
+                    self.macos_hittest = hit;
+                }
+            }
+        }
         let next_wait = if (self.ui.dock_alpha - target).abs() >= 0.01
             || self.input.has_pending_click()
         {
             Duration::from_millis(16)
         } else {
             self.engine.next_tick_delay(hold)
+        };
+        #[cfg(target_os = "macos")]
+        let next_wait = if self.engine.fullscreen_mode && !self.macos_hittest {
+            // Poll CoreGraphics cursor gently during macOS click-through so hovering the pet wakes immediately.
+            next_wait.min(Duration::from_millis(60))
+        } else {
+            next_wait
         };
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + next_wait));
     }
@@ -620,6 +745,8 @@ fn main() {
         last_tick: Instant::now(),
         cursor_pos: (0.0, 0.0),
         input: InputController::new(),
+        #[cfg(target_os = "macos")]
+        macos_hittest: true,
     };
     event_loop.run_app(&mut app).expect("run event loop");
 }
