@@ -10,7 +10,7 @@ use tiny_skia::{
     PixmapPaint, Rect, Stroke, Transform,
 };
 
-pub const DOCK_W: f32 = 203.0;
+pub const DOCK_W: f32 = 226.0;
 pub const DOCK_H: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -31,17 +31,19 @@ pub enum DockBtn {
     Prev = 0,
     Char = 1,
     Next = 2,
-    Launch = 3,
-    AutoRotate = 4,
-    Quit = 5,
+    Skill = 3,
+    Launch = 4,
+    AutoRotate = 5,
+    Quit = 6,
 }
 
-pub const DOCK_BTN_COUNT: usize = 6;
+pub const DOCK_BTN_COUNT: usize = 7;
 
 pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
     DockBtn::Prev,
     DockBtn::Char,
     DockBtn::Next,
+    DockBtn::Skill,
     DockBtn::Launch,
     DockBtn::AutoRotate,
     DockBtn::Quit,
@@ -576,7 +578,7 @@ impl Renderer {
 
     pub fn dock_btn_rects(g: &PetEngine) -> [LogicalRect; DOCK_BTN_COUNT] {
         let bar = Self::dock_bar_rect(g);
-        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0];
+        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0];
         let mut out = [LogicalRect {
             x: 0.0,
             y: 0.0,
@@ -587,7 +589,7 @@ impl Renderer {
         let cy = bar.y + 3.0;
         let bh = bar.h - 6.0;
         for i in 0..DOCK_BTN_COUNT {
-            if i == DockBtn::Launch as usize {
+            if i == DockBtn::Skill as usize {
                 cx += 6.0;
             }
             out[i] = LogicalRect {
@@ -619,6 +621,12 @@ impl Renderer {
             DockBtn::Prev => "上一位角色".into(),
             DockBtn::Char => format!("选择角色（共 {} 位）", assets.chars.len()),
             DockBtn::Next => "下一位角色".into(),
+            DockBtn::Skill => if g.auto_skill {
+                "左键放大招 · 右键弹射自动大招：开"
+            } else {
+                "左键放大招 · 右键弹射自动大招：关"
+            }
+            .into(),
             DockBtn::Launch => "点按弹射 · 拖拽拉弓".into(),
             DockBtn::AutoRotate => if g.auto_rotate {
                 "自动轮播：开（每 30 秒换人）"
@@ -899,6 +907,11 @@ impl Renderer {
                 h: by1 - by0,
             });
         }
+        if let Some(av) = g.active_vfx {
+            if let Some(vfx) = assets.active_vfx_for(av.char_idx) {
+                include(vfx.world_bounds(av.x, av.y).expanded(16.0));
+            }
+        }
         if g.speech.t > 0.0 && !g.speech.text.is_empty() && !ui.picker_open {
             include(LogicalRect {
                 x: (g.unit.x - 150.0).max(0.0),
@@ -1109,6 +1122,13 @@ impl Renderer {
                         );
                     }
                 }
+            }
+        }
+
+        // 3b. Independent Battle Active Skill VFX (.parts)
+        if let Some(av) = g.active_vfx {
+            if let Some(vfx) = assets.active_vfx_for(av.char_idx) {
+                vfx.render(pm, av.t, av.x, av.y, xf);
             }
         }
 
@@ -1546,6 +1566,36 @@ impl Renderer {
                             dpr,
                             Some(ox + r.x + r.w - 2.0),
                         );
+                    }
+                    DockBtn::Skill => {
+                        let col = if g.auto_skill {
+                            ec
+                        } else if is_hov {
+                            th.fg
+                        } else {
+                            th.muted
+                        };
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(cx + 1.0, cy - 5.0);
+                        pb.line_to(cx - 3.0, cy + 0.4);
+                        pb.line_to(cx + 0.2, cy + 0.4);
+                        pb.line_to(cx - 1.2, cy + 5.0);
+                        pb.line_to(cx + 3.2, cy - 0.7);
+                        pb.line_to(cx, cy - 0.7);
+                        pb.close();
+                        if let Some(p) = pb.finish() {
+                            pm.fill_path(&p, &paint_solid(with_alpha(col, al)), FillRule::Winding, xf, None);
+                        }
+                        if g.auto_skill {
+                            let pip = if dark_theme {
+                                Color::from_rgba8(88, 212, 152, 255)
+                            } else {
+                                Color::from_rgba8(38, 162, 104, 255)
+                            };
+                            if let Some(dot) = ellipse_path(r.x + r.w - 4.0, r.y + 4.0, 2.0, 2.0) {
+                                pm.fill_path(&dot, &paint_solid(with_alpha(pip, al)), FillRule::Winding, xf, None);
+                            }
+                        }
                     }
                     DockBtn::Launch => {
                         let mut pb = PathBuilder::new();

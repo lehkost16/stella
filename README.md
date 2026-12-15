@@ -5,7 +5,7 @@ Pure Rust native, cross-platform minimalist transparent pixel desktop companion 
 - **Zero-Border 1:1 Physical-Pixel Wayland Overlay**: Native `wlr-layer-shell` + `wp_fractional_scale_v1` + `wp_viewporter` so original nearest-neighbor pixels and CJK text render 1:1 to physical display pixels with zero borders, zero tiling, and click-through everywhere outside the character. Falls back seamlessly to `winit + wgpu` on GNOME / X11 / macOS / Windows (or `--compact`).
 - **Automatic System Light/Dark Theme**: Reads the OS color scheme natively (FreeDesktop XDG Portal, `gsettings`, GTK/KDE configs, macOS/Windows) and tracks live system switches with zero idle overhead.
 - **Zero-Waste Performance**: Shaped text buffer caching, cropped frame caching, per-slot dirty-rect shm blitting, and 0% idle redraw skipping.
-- **Minimalist Matte UI**: Fixed-size solo pixel companion (`neutral`, `walk_front`, `skill_ready`, `kachidoki`, `special_land → special_pose`), free 2D desktop roaming, drag-to-place anywhere, right-drag slingshot pinball launch, curated short Japanese lines (separated from specials), ultra-clean hover dock (`< • 角色名 > | ↗ ↻ ×`), and a responsive 2-row translucent character drawer (up to 16 characters per page on wide desktops).
+- **Minimalist Matte UI**: Fixed-size solo pixel companion (`neutral`, `walk_front`, `skill_ready`, `kachidoki`, `special_land → special_pose`) + all **234 real battle active skill `.parts` VFX**, free 2D desktop roaming, drag-to-place anywhere, right-drag slingshot pinball launch (auto-casts active skill at the apex of high arcs, toggleable), curated short Japanese lines, sleek hover dock (`< • 角色名 > | ⚡ ↗ ↻ ×`), and a responsive 2-row translucent character drawer (up to 16 characters per page on wide desktops).
 
 ## Build, Install & Run
 ```bash
@@ -24,7 +24,8 @@ stella --render-preview preview.png
 ## Controls
 - **Left-click**: Cheer (`kachidoki`) + cycle curated short Japanese lines (gives mid-air bounce boost while flying).
 - **Left-drag**: Pick up & place anywhere on the desktop (stays calmly where dropped before resuming 2D roaming).
-- **Double-click (or `Space`)**: Play smooth `special_land → special_pose` pixel cut-in (dialogue stays cleared).
+- **Double-click**: Play smooth signature entry animation (`special_land → special_pose`, dialogue cleared).
+- **Dock `⚡` (or `Space`)**: Left-click casts the character's real battle active skill (`skill_ready` + `.parts` independent VFX); right-click toggles **pinball apex auto-skill** ON/OFF (triggers only at the top of a pinball arc, never while casually strolling).
 - **Right-drag**: Immediately pull slingshot arrow & launch pinball-bouncing across your desktop (does not open the picker).
 - **Click character name on dock**: Open translucent 2-row character drawer right beside the character (element/★ filter, scroll pages, type to search, right-click card to favorite, `★抽` random).
-- **Hover dock**: `< • 角色名 > | ↗弹射/拉弓 · ↻自动轮播(30s) · ×退出`.
+- **Hover dock**: `< • 角色名 > | ⚡大招(左放/右自动开关) · ↗弹射/拉弓 · ↻自动轮播(30s) · ×退出`.

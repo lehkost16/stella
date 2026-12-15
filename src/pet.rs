@@ -41,6 +41,9 @@ pub struct PetUnit {
     pub squash_t: f32,
     pub trail_cd: f32,
     pub home_cursor: usize,
+    pub apex_skill_armed: bool,
+    pub resume_pinball_after_skill: bool,
+    pub resume_pinball_vx: f32,
 }
 
 impl Default for PetUnit {
@@ -61,6 +64,9 @@ impl Default for PetUnit {
             squash_t: 0.0,
             trail_cd: 0.0,
             home_cursor: 0,
+            apex_skill_armed: false,
+            resume_pinball_after_skill: false,
+            resume_pinball_vx: 0.0,
         }
     }
 }
@@ -86,14 +92,29 @@ pub struct SpeechBubble {
     pub max_t: f32,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveVfx {
+    pub char_idx: usize,
+    pub x: f32,
+    pub y: f32,
+    pub t: f32,
+    pub max_t: f32,
+}
+
 pub const SPRITE_SCALE: f32 = 3.0;
 pub const AUTO_ROTATE_INTERVAL: f32 = 30.0;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Serialize, Deserialize)]
 struct SavedState {
     char_dev: String,
     #[serde(default)]
     auto_rotate: bool,
+    #[serde(default = "default_true")]
+    auto_skill: bool,
     #[serde(default)]
     favs: Vec<String>,
 }
@@ -103,6 +124,7 @@ pub struct PetEngine {
     pub stage_h: f32,
     pub auto_roam: bool,
     pub auto_rotate: bool,
+    pub auto_skill: bool,
     pub rotate_timer: f32,
     pub rotate_filter: i32,
     pub fullscreen_mode: bool,
@@ -111,6 +133,7 @@ pub struct PetEngine {
     pub unit: PetUnit,
     pub particles: Vec<Particle>,
     pub speech: SpeechBubble,
+    pub active_vfx: Option<ActiveVfx>,
     pub favs: Vec<bool>,
 
     pub drag_active: bool,
@@ -130,6 +153,7 @@ impl PetEngine {
             stage_h: stage_h.max(260.0),
             auto_roam: true,
             auto_rotate: false,
+            auto_skill: true,
             rotate_timer: AUTO_ROTATE_INTERVAL,
             rotate_filter: -1,
             fullscreen_mode: true,
@@ -137,6 +161,7 @@ impl PetEngine {
             unit: PetUnit::default(),
             particles: Vec::new(),
             speech: SpeechBubble::default(),
+            active_vfx: None,
             favs: vec![false; assets.chars.len()],
             drag_active: false,
             drag_origin: (0.0, 0.0),
@@ -246,8 +271,12 @@ impl PetEngine {
     }
 
     pub fn speak_line(&mut self, assets: &AssetStore, first_only: bool) {
-        // Never overlap dialogue with an active special cut-in.
-        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
+        // Never overlap dialogue with an active special or skill VFX.
+        if matches!(
+            self.unit.phase,
+            PetPhase::SpecialLand | PetPhase::SpecialPose | PetPhase::SkillReady
+        ) || self.active_vfx.is_some()
+        {
             return;
         }
         let Some(m) = assets.chars.get(self.unit.char_idx) else {
@@ -303,6 +332,9 @@ impl PetEngine {
         self.unit.bounce_count = 0;
         self.unit.squash_t = 1.0;
         self.unit.facing_left = self.unit.vx < 0.0;
+        // Only arm apex auto-skill on genuine high upward arcs (not tiny hops).
+        self.unit.apex_skill_armed = self.unit.vy < -240.0;
+        self.unit.resume_pinball_after_skill = false;
         let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
         if let Some(m) = assets.chars.get(ci) {
             self.spawn_fx(ux, uy - 20.0, 8, FxKind::Star, m.elem.color(), 1.0);
@@ -326,6 +358,8 @@ impl PetEngine {
             return;
         }
         self.drag_active = false;
+        self.unit.resume_pinball_after_skill = false;
+        self.unit.apex_skill_armed = false;
         self.drag_grab_offset = (self.unit.x - px, self.unit.y - py);
         self.unit.phase = PetPhase::DragMove;
         self.unit.phase_t = 0.0;
@@ -367,6 +401,8 @@ impl PetEngine {
             return;
         }
         self.drag_active = true;
+        self.unit.resume_pinball_after_skill = false;
+        self.unit.apex_skill_armed = false;
         self.drag_origin = (self.unit.x, self.unit.y - 18.0);
         self.drag_curr = (px, py);
         self.unit.phase = PetPhase::DragAim;
@@ -423,9 +459,12 @@ impl PetEngine {
         self.unit.y = self.unit.y.clamp(152.0, fl);
         let (ux, uy) = (self.unit.x, self.unit.y);
 
-        // Clear any active dialogue bubble so special animations stay clean without text.
+        // Clear any active dialogue or skill VFX so special animations stay clean.
         self.speech.t = 0.0;
         self.speech.text.clear();
+        self.active_vfx = None;
+        self.unit.resume_pinball_after_skill = false;
+        self.unit.apex_skill_armed = false;
 
         self.spawn_fx(ux, uy - 36.0, 10, FxKind::Spark, m.elem.color(), 1.2);
         self.spawn_fx(
@@ -439,18 +478,45 @@ impl PetEngine {
         true
     }
 
-    pub fn play_skill_ready(&mut self, assets: &AssetStore) {
+    pub fn play_active_skill(&mut self, assets: &mut AssetStore, mid_air_resume_vx: Option<f32>) -> bool {
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
+            return false;
+        }
         let top_y = self.top_roam_y();
         let fl_y = self.floor_y();
         self.unit.phase = PetPhase::SkillReady;
         self.unit.phase_t = 0.0;
         self.unit.vx = 0.0;
         self.unit.vy = 0.0;
-        self.unit.y = self.unit.y.clamp(top_y, fl_y);
-        let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
-        if let Some(m) = assets.chars.get(ci) {
-            self.spawn_fx(ux, uy - 30.0, 8, FxKind::Spark, m.elem.color(), 0.9);
+        self.unit.apex_skill_armed = false;
+        if let Some(rvx) = mid_air_resume_vx {
+            self.unit.resume_pinball_after_skill = true;
+            self.unit.resume_pinball_vx = rvx;
+        } else {
+            self.unit.resume_pinball_after_skill = false;
+            self.unit.y = self.unit.y.clamp(top_y, fl_y);
         }
+        self.speech.t = 0.0;
+        self.speech.text.clear();
+
+        let (ux, uy, ci) = (self.unit.x, self.unit.y, self.unit.char_idx);
+        if let Some(vfx) = assets.ensure_vfx(ci) {
+            self.active_vfx = Some(ActiveVfx {
+                char_idx: ci,
+                x: ux,
+                y: uy,
+                t: 0.0,
+                max_t: vfx.total_sec(),
+            });
+        }
+        if let Some(m) = assets.chars.get(ci) {
+            self.spawn_fx(ux, uy - 30.0, 8, FxKind::Spark, m.elem.color(), 0.95);
+        }
+        true
+    }
+
+    pub fn toggle_auto_skill(&mut self) {
+        self.auto_skill = !self.auto_skill;
     }
 
     pub fn toggle_auto_rotate(&mut self) {
@@ -468,6 +534,9 @@ impl PetEngine {
         self.unit.char_idx = idx;
         self.unit.home_cursor = 0;
         self.rotate_timer = AUTO_ROTATE_INTERVAL;
+        self.active_vfx = None;
+        self.unit.resume_pinball_after_skill = false;
+        self.unit.apex_skill_armed = false;
         self.unit.squash_t = 1.0;
         self.unit.phase = PetPhase::Cheer;
         self.unit.phase_t = 0.0;
@@ -521,21 +590,31 @@ impl PetEngine {
     pub fn needs_fast_tick(&self) -> bool {
         !self.particles.is_empty()
             || self.drag_active
+            || self.active_vfx.is_some()
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
     }
 
     /// Returns true if any visual state changed during this step (allows 0% idle CPU when false).
     /// When `hold_for_hover` is true, autonomous strolling pauses so the hover dock never runs away.
-    pub fn step(&mut self, assets: &AssetStore, dt: f32, hold_for_hover: bool) -> bool {
+    pub fn step(&mut self, assets: &mut AssetStore, dt: f32, hold_for_hover: bool) -> bool {
         // Use wall_dt for slow real-time timers so 120ms idle ticks stay accurate to wall clock.
         let wall_dt = dt.clamp(0.0, 0.5);
         let dt = dt.clamp(0.0, 0.05);
         self.clock_t += dt;
         let mut visual_changed = !self.particles.is_empty()
+            || self.active_vfx.is_some()
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
             || self.drag_active;
+
+        if let Some(v) = &mut self.active_vfx {
+            v.t += dt;
+            if v.t >= v.max_t {
+                self.active_vfx = None;
+            }
+            visual_changed = true;
+        }
 
         if self.speech.t > 0.0 {
             let was_fading = self.speech.t < 0.40
@@ -617,6 +696,12 @@ impl PetEngine {
                 if ph == PetPhase::SpecialLand {
                     self.unit.phase = PetPhase::SpecialPose;
                     self.unit.phase_t = 0.0;
+                } else if ph == PetPhase::SkillReady && self.unit.resume_pinball_after_skill {
+                    self.unit.resume_pinball_after_skill = false;
+                    self.unit.phase = PetPhase::PinballBounce;
+                    self.unit.phase_t = 0.0;
+                    self.unit.vx = self.unit.resume_pinball_vx;
+                    self.unit.vy = 28.0;
                 } else {
                     let wait = self.randf(0.8, 1.8);
                     self.unit.phase = PetPhase::Idle;
@@ -652,12 +737,26 @@ impl PetEngine {
             let br = assets.active_sprite.unit_body_r * (SPRITE_SCALE * 0.78);
 
             let u = &mut self.unit;
+            let prev_vy = u.vy;
             u.vy += 420.0 * dt;
             u.vx *= 0.995f32.powf(dt * 60.0);
             u.x += u.vx * dt;
             u.y += u.vy * dt;
             if u.vx.abs() > 8.0 {
                 u.facing_left = u.vx < 0.0;
+            }
+
+            let hit_apex = self.auto_skill
+                && u.apex_skill_armed
+                && prev_vy < 0.0
+                && u.vy >= 0.0
+                && (fl_y - u.y) >= 90.0
+                && self.active_vfx.is_none();
+            let apex_resume_vx = u.vx * 0.65;
+            if hit_apex {
+                u.apex_skill_armed = false;
+                self.play_active_skill(assets, Some(apex_resume_vx));
+                return true;
             }
 
             let spd = u.vx.hypot(u.vy);
@@ -688,7 +787,6 @@ impl PetEngine {
             }
 
             let mut floor_spark = false;
-            let mut landed_skill_ready = false;
             if u.y >= fl_y {
                 u.y = fl_y;
                 u.squash_t = 1.0;
@@ -700,11 +798,8 @@ impl PetEngine {
                 } else {
                     u.vy = 0.0;
                     u.vx = 0.0;
-                    if u.bounce_count >= 5 {
-                        u.phase = PetPhase::SkillReady;
-                        u.phase_t = 0.0;
-                        landed_skill_ready = true;
-                    } else if u.bounce_count >= 2 {
+                    u.apex_skill_armed = false;
+                    if u.bounce_count >= 2 {
                         u.phase = PetPhase::Cheer;
                         u.phase_t = 0.0;
                         u.ai_timer = 0.95;
@@ -726,9 +821,6 @@ impl PetEngine {
             if floor_spark {
                 self.spawn_fx(ux, fl_y - 4.0, 3, FxKind::Spark, ec, 0.55);
             }
-            if landed_skill_ready {
-                self.spawn_fx(ux, uy - 26.0, 8, FxKind::Star, ec, 0.9);
-            }
             return true;
         }
 
@@ -748,8 +840,6 @@ impl PetEngine {
             let roll = self.rand_u32() % 11;
             if roll <= 1 {
                 self.launch_random_pinball(assets);
-            } else if roll == 2 {
-                self.play_skill_ready(assets);
             } else {
                 // Free 2D roaming across the whole desktop (up/down/left/right/diagonal).
                 let margin_x = 42.0f32.min(self.stage_w * 0.25);
@@ -829,6 +919,7 @@ impl PetEngine {
                 .map(|m| m.devname.clone())
                 .unwrap_or_default(),
             auto_rotate: self.auto_rotate,
+            auto_skill: self.auto_skill,
             favs: self
                 .favs
                 .iter()
@@ -862,6 +953,7 @@ impl PetEngine {
             self.speak_line(assets, true);
         }
         self.auto_rotate = st.auto_rotate;
+        self.auto_skill = st.auto_skill;
         self.rotate_timer = AUTO_ROTATE_INTERVAL;
         self.favs.fill(false);
         for dev in &st.favs {
@@ -918,7 +1010,7 @@ mod tests {
             if g.unit.phase == PetPhase::Idle {
                 break;
             }
-            g.step(&assets, 0.02, false);
+            g.step(&mut assets, 0.02, false);
             if g.unit.phase == PetPhase::SpecialPose {
                 saw_pose = true;
             }
@@ -935,18 +1027,36 @@ mod tests {
         g.end_drag_move();
         assert_eq!(g.unit.phase, PetPhase::Idle);
         for _ in 0..20 {
-            g.step(&assets, 0.02, false);
+            g.step(&mut assets, 0.02, false);
         }
         assert!((g.unit.x - 420.0).abs() < 1.0 && (g.unit.y - 210.0).abs() < 1.0);
 
-        // Pinball edge bounce
+        // Pinball edge bounce & apex auto-skill trigger
         g.unit.x = 40.0;
-        g.unit.y = 300.0;
+        g.unit.y = 400.0;
+        g.auto_skill = false;
         g.launch_unit(&assets, -500.0, -300.0);
         for _ in 0..10 {
-            g.step(&assets, 0.02, false);
+            g.step(&mut assets, 0.02, false);
         }
         assert!(g.unit.vx > 0.0);
+        assert!(g.active_vfx.is_none());
+
+        // Apex auto-skill ON: triggers real VFX right at the top of a pinball arc
+        g.auto_skill = true;
+        g.unit.x = 640.0;
+        g.unit.y = g.floor_y();
+        g.launch_unit(&assets, 180.0, -480.0);
+        let mut saw_apex_vfx = false;
+        for _ in 0..120 {
+            g.step(&mut assets, 0.02, false);
+            if g.active_vfx.is_some() {
+                saw_apex_vfx = true;
+                break;
+            }
+        }
+        assert!(saw_apex_vfx);
+        g.active_vfx = None;
 
         // 2D Roaming: verify autonomous stroll moves in both X and Y
         g.auto_roam = true;
@@ -955,7 +1065,7 @@ mod tests {
         let (sx, sy) = (g.unit.x, g.unit.y);
         let mut moved_y = false;
         for _ in 0..80 {
-            g.step(&assets, 0.03, false);
+            g.step(&mut assets, 0.03, false);
             if (g.unit.y - sy).abs() > 10.0 {
                 moved_y = true;
                 break;
@@ -967,10 +1077,12 @@ mod tests {
         let fox = assets.find_by_dev("fox_oracle").expect("fox_oracle");
         g.set_char(&assets, fox);
         g.toggle_auto_rotate();
+        g.toggle_auto_skill();
         assert!(g.auto_rotate);
+        assert!(!g.auto_skill);
         g.unit.phase = PetPhase::Idle;
         g.rotate_timer = 0.05;
-        assert!(g.step(&assets, 0.1, false));
+        assert!(g.step(&mut assets, 0.1, false));
         assert_ne!(g.unit.char_idx, fox);
 
         // State JSON roundtrip
@@ -983,6 +1095,7 @@ mod tests {
         assert_eq!(g2.unit.char_idx, fox);
         assert_eq!(g2.speech.text, assets.chars[fox].curated_lines[0]);
         assert!(g2.auto_rotate);
+        assert!(!g2.auto_skill);
         assert!(g2.favs[fox]);
         let _ = fs::remove_file(&tmp);
     }

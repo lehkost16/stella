@@ -226,6 +226,12 @@ impl InputController {
         }
 
         if btn == PointerBtn::Right {
+            if Renderer::hit_dock(engine, ui, px, py) == Some(DockBtn::Skill) {
+                engine.toggle_auto_skill();
+                engine.save_state(assets, state_path);
+                out.handled = true;
+                return out;
+            }
             if engine.hit_unit(px, py) {
                 ui.picker_open = false;
                 self.pending_poke_at = None;
@@ -253,6 +259,10 @@ impl InputController {
                     engine.step_char(assets, 1, ui.picker_filter);
                     assets.ensure_unit(engine.unit.char_idx);
                     engine.save_state(assets, state_path);
+                }
+                DockBtn::Skill => {
+                    ui.picker_open = false;
+                    engine.play_active_skill(assets, None);
                 }
                 DockBtn::Launch => {
                     ui.picker_open = false;
