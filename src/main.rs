@@ -3,12 +3,14 @@ mod gpu;
 mod layer_shell;
 mod pet;
 mod render;
+mod theme;
 mod wayland_region;
 
 use assets::AssetStore;
 use gpu::GpuPresenter;
 use pet::{PetEngine, PetPhase};
-use render::{DockBtn, Renderer, UiState, PICKER_PAGE_SIZE};
+use render::{DockBtn, Renderer, UiState};
+use theme::SystemThemeWatcher;
 use std::env;
 use std::fs::File;
 use std::io::BufWriter;
@@ -22,7 +24,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
+use winit::window::{CursorIcon, Theme as WinitTheme, Window, WindowId, WindowLevel};
 
 const COMPACT_W: f32 = 380.0;
 const COMPACT_H: f32 = 300.0;
@@ -44,7 +46,7 @@ fn resolve_assets_dir(override_dir: Option<&str>) -> Option<PathBuf> {
                 "assets",
                 "../assets",
                 "../../assets",
-                "../share/worldflipper-rs/assets",
+                "../share/pixpet/assets",
             ] {
                 let p = dir.join(rel);
                 if has_catalog(&p) {
@@ -55,14 +57,14 @@ fn resolve_assets_dir(override_dir: Option<&str>) -> Option<PathBuf> {
     }
     if let Ok(xdg) = env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
-            let p = PathBuf::from(xdg).join("worldflipper-rs").join("assets");
+            let p = PathBuf::from(xdg).join("pixpet").join("assets");
             if has_catalog(&p) {
                 return Some(p);
             }
         }
     }
     if let Ok(home) = env::var("HOME") {
-        let p = PathBuf::from(home).join(".local/share/worldflipper-rs/assets");
+        let p = PathBuf::from(home).join(".local/share/pixpet/assets");
         if has_catalog(&p) {
             return Some(p);
         }
@@ -97,8 +99,8 @@ fn save_pixmap_png(pm: &Pixmap, path: &Path) -> Result<(), String> {
 }
 
 fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), String> {
-    let cw = 360.0f32;
-    let ch = 280.0f32;
+    let cw = 480.0f32;
+    let ch = 300.0f32;
     let dpr = 2.0f32;
     let mut pm = Pixmap::new((cw * 2.0 * dpr) as u32, (ch * 2.0 * dpr) as u32)
         .ok_or("Pixmap alloc failed")?;
@@ -162,12 +164,12 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
         renderer.render_scene(&mut pm, assets, &g, &ui, false, dpr, (cw, 0.0));
     }
 
-    // Panel 3 (Bottom-Left, Dark): Compact Translucent 1-Row Character Strip below Dock (pet stays visible!)
+    // Panel 3 (Bottom-Left, Dark): Expanded Translucent 2-Row Character Drawer below Pet + Dock
     {
         let mut g = PetEngine::new(assets, cw, ch);
         g.unit.char_idx = idx_clarisse;
         g.unit.x = cw * 0.5;
-        g.unit.y = 136.0;
+        g.unit.y = 82.0;
         g.speech.t = 0.0;
         g.favs[idx_clarisse] = true;
         g.favs[idx_marina] = true;
@@ -205,6 +207,7 @@ struct App {
     ui: UiState,
     renderer: Renderer,
     state_path: PathBuf,
+    theme_watcher: SystemThemeWatcher,
 
     window: Option<Arc<Window>>,
     gpu: Option<GpuPresenter>,
@@ -233,7 +236,8 @@ impl App {
             .assets
             .filter(self.ui.picker_filter, &self.engine.favs, &self.ui.picker_search)
             .len();
-        ((n + PICKER_PAGE_SIZE - 1) / PICKER_PAGE_SIZE).saturating_sub(1)
+        let page_size = Renderer::picker_page_size(&self.engine).max(1);
+        ((n + page_size - 1) / page_size).saturating_sub(1)
     }
 
     fn update_input_region(&mut self) {
@@ -322,7 +326,7 @@ impl ApplicationHandler for App {
         }
 
         let attrs = Window::default_attributes()
-            .with_title("World Flipper Pet")
+            .with_title("PixPet")
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
@@ -375,7 +379,14 @@ impl ApplicationHandler for App {
             if (self.ui.dock_alpha - target).abs() < 0.01 {
                 self.ui.dock_alpha = target;
             }
-            if changed || dock_moving {
+            let mut theme_changed = false;
+            if let Some(dk) = self.theme_watcher.poll() {
+                if dk != self.engine.theme_dark {
+                    self.engine.theme_dark = dk;
+                    theme_changed = true;
+                }
+            }
+            if changed || dock_moving || theme_changed {
                 self.update_input_region();
                 if let Some(win) = &self.window {
                     win.request_redraw();
@@ -404,6 +415,15 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 self.redraw();
             }
+            WindowEvent::ThemeChanged(t) => {
+                let dk = matches!(t, WinitTheme::Dark);
+                if dk != self.engine.theme_dark {
+                    self.engine.theme_dark = dk;
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
+                }
+            }
             WindowEvent::CursorLeft { .. } => {
                 self.ui.hovered = false;
                 self.ui.hovered_dock = None;
@@ -421,7 +441,8 @@ impl ApplicationHandler for App {
                 self.ui.hovered_dock = Renderer::hit_dock(&self.engine, &self.ui, px, py);
                 self.ui.picker_hover_cell = None;
                 if self.ui.picker_open && Renderer::picker_rect(&self.engine).contains(px, py) {
-                    for s in 0..PICKER_PAGE_SIZE {
+                    let page_size = Renderer::picker_page_size(&self.engine);
+                    for s in 0..page_size {
                         if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
                             self.ui.picker_hover_cell = Some(s);
                             break;
@@ -546,9 +567,10 @@ impl ApplicationHandler for App {
                                         &self.engine.favs,
                                         &self.ui.picker_search,
                                     );
-                                    for s in 0..PICKER_PAGE_SIZE {
+                                    let page_size = Renderer::picker_page_size(&self.engine);
+                                    for s in 0..page_size {
                                         if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
-                                            if let Some(&ci) = list.get(self.ui.picker_page * PICKER_PAGE_SIZE + s) {
+                                            if let Some(&ci) = list.get(self.ui.picker_page * page_size + s) {
                                                 self.engine.set_char(&self.assets, ci);
                                                 self.sync_sprite();
                                                 self.save_now();
@@ -565,9 +587,10 @@ impl ApplicationHandler for App {
                                 &self.engine.favs,
                                 &self.ui.picker_search,
                             );
-                            for s in 0..PICKER_PAGE_SIZE {
+                            let page_size = Renderer::picker_page_size(&self.engine);
+                            for s in 0..page_size {
                                 if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
-                                    if let Some(&ci) = list.get(self.ui.picker_page * PICKER_PAGE_SIZE + s) {
+                                    if let Some(&ci) = list.get(self.ui.picker_page * page_size + s) {
                                         self.engine.toggle_favorite(ci);
                                         self.save_now();
                                     }
@@ -630,10 +653,6 @@ impl ApplicationHandler for App {
                         }
                         DockBtn::AutoRotate => {
                             self.engine.toggle_auto_rotate();
-                            self.save_now();
-                        }
-                        DockBtn::Theme => {
-                            self.engine.theme_dark = !self.engine.theme_dark;
                             self.save_now();
                         }
                         DockBtn::Quit => {
@@ -719,10 +738,6 @@ impl ApplicationHandler for App {
                             self.sync_sprite();
                             self.save_now();
                         }
-                        "t" => {
-                            self.engine.theme_dark = !self.engine.theme_dark;
-                            self.save_now();
-                        }
                         "w" => self.toggle_window_mode(),
                         "q" => {
                             self.save_now();
@@ -746,7 +761,6 @@ fn main() {
     let mut assets_arg: Option<String> = None;
     let mut preview_out: Option<String> = None;
     let mut force_compact = false;
-    let mut force_theme: Option<bool> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -763,13 +777,9 @@ fn main() {
                 force_compact = true;
                 i += 1;
             }
-            "--theme" if i + 1 < args.len() => {
-                force_theme = Some(args[i + 1].eq_ignore_ascii_case("dark"));
-                i += 2;
-            }
             "-h" | "--help" => {
                 println!(
-                    "Usage: worldflipper-rs [--assets DIR] [--compact] [--theme light|dark] [--render-preview OUT.png]"
+                    "Usage: pixpet [--assets DIR] [--compact] [--render-preview OUT.png]"
                 );
                 return;
             }
@@ -800,11 +810,9 @@ fn main() {
     let mut engine = PetEngine::new(&assets, COMPACT_W, COMPACT_H);
     let state_path = PetEngine::default_state_path();
     engine.load_state(&assets, &state_path);
+    engine.theme_dark = theme::detect_system_dark();
     if force_compact {
         engine.fullscreen_mode = false;
-    }
-    if let Some(dk) = force_theme {
-        engine.theme_dark = dk;
     }
 
     // Prefer native Wayland wlr-layer-shell (zero borders, zero tiling, 1:1 fractional scale)
@@ -818,6 +826,9 @@ fn main() {
         (assets, engine, state_path)
     };
 
+    let (theme_watcher, sys_dark) = SystemThemeWatcher::new();
+    let mut engine = engine;
+    engine.theme_dark = sys_dark;
     let event_loop = EventLoop::new().expect("create event loop");
     let mut app = App {
         assets,
@@ -825,6 +836,7 @@ fn main() {
         ui: UiState::new(),
         renderer: Renderer::new(),
         state_path,
+        theme_watcher,
         window: None,
         gpu: None,
         wayland_reg: None,

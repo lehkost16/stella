@@ -103,7 +103,6 @@ struct SavedState {
     #[serde(default)]
     auto_rotate: bool,
     fullscreen_mode: bool,
-    theme_mode: u8, // 0 = light, 1 = dark
     favs: Vec<String>,
 }
 
@@ -791,16 +790,16 @@ impl PetEngine {
     pub fn default_state_path() -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("worldflipper-rs").join("state.json");
+                return PathBuf::from(xdg).join("pixpet").join("state.json");
             }
         }
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
                 .join(".config")
-                .join("worldflipper-rs")
+                .join("pixpet")
                 .join("state.json");
         }
-        PathBuf::from("worldflipper-rs-state.json")
+        PathBuf::from("pixpet-state.json")
     }
 
     pub fn save_state(&self, assets: &AssetStore, path: &Path) -> bool {
@@ -816,7 +815,6 @@ impl PetEngine {
             auto_roam: self.auto_roam,
             auto_rotate: self.auto_rotate,
             fullscreen_mode: self.fullscreen_mode,
-            theme_mode: if self.theme_dark { 1 } else { 0 },
             favs: self
                 .favs
                 .iter()
@@ -853,7 +851,6 @@ impl PetEngine {
         self.auto_rotate = st.auto_rotate;
         self.rotate_timer = AUTO_ROTATE_INTERVAL;
         self.fullscreen_mode = st.fullscreen_mode;
-        self.theme_dark = st.theme_mode != 0;
         self.favs.fill(false);
         for dev in &st.favs {
             if let Some(idx) = assets.find_by_dev(dev) {
@@ -953,7 +950,7 @@ mod tests {
         // State JSON roundtrip
         g.set_char(&assets, fox);
         g.toggle_favorite(fox);
-        let tmp = PathBuf::from("/tmp/wf_rs_solo_state.json");
+        let tmp = PathBuf::from("/tmp/pixpet_solo_state.json");
         assert!(g.save_state(&assets, &tmp));
         let mut g2 = PetEngine::new(&assets, 1280.0, 720.0);
         assert!(g2.load_state(&assets, &tmp));

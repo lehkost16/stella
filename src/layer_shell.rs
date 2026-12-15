@@ -5,7 +5,8 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
-    use crate::render::{DockBtn, LogicalRect, Renderer, UiState, PICKER_PAGE_SIZE};
+    use crate::render::{DockBtn, LogicalRect, Renderer, UiState};
+    use crate::theme::SystemThemeWatcher;
     use calloop::timer::{TimeoutAction, Timer};
     use calloop::EventLoop;
     use calloop_wayland_source::WaylandSource;
@@ -100,6 +101,7 @@ mod imp {
         ui: UiState,
         renderer: Renderer,
         state_path: PathBuf,
+        theme_watcher: SystemThemeWatcher,
 
         canvas: Option<Pixmap>,
         slot_dirty: HashMap<usize, PxRect>,
@@ -147,7 +149,8 @@ mod imp {
                 .assets
                 .filter(self.ui.picker_filter, &self.engine.favs, &self.ui.picker_search)
                 .len();
-            ((n + PICKER_PAGE_SIZE - 1) / PICKER_PAGE_SIZE).saturating_sub(1)
+            let page_size = Renderer::picker_page_size(&self.engine).max(1);
+            ((n + page_size - 1) / page_size).saturating_sub(1)
         }
 
         fn update_keyboard_mode(&mut self) {
@@ -354,6 +357,13 @@ mod imp {
                 self.ui.dock_alpha = target;
             }
 
+            if let Some(dk) = self.theme_watcher.poll() {
+                if dk != self.engine.theme_dark {
+                    self.engine.theme_dark = dk;
+                    self.needs_redraw = true;
+                }
+            }
+
             if engine_dirty || dock_moving || self.needs_redraw {
                 self.draw_frame();
             }
@@ -417,11 +427,12 @@ mod imp {
                         &self.engine.favs,
                         &self.ui.picker_search,
                     );
-                    for s in 0..PICKER_PAGE_SIZE {
+                    let page_size = Renderer::picker_page_size(&self.engine);
+                    for s in 0..page_size {
                         if !Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
                             continue;
                         }
-                        let idx = self.ui.picker_page * PICKER_PAGE_SIZE + s;
+                        let idx = self.ui.picker_page * page_size + s;
                         if let Some(&ci) = list.get(idx) {
                             if button == BTN_RIGHT {
                                 self.engine.toggle_favorite(ci);
@@ -479,10 +490,6 @@ mod imp {
                         self.engine.toggle_auto_rotate();
                         self.save_now();
                     }
-                    DockBtn::Theme => {
-                        self.engine.theme_dark = !self.engine.theme_dark;
-                        self.save_now();
-                    }
                     DockBtn::Quit => {
                         self.save_now();
                         self.exit = true;
@@ -527,7 +534,8 @@ mod imp {
             self.ui.hovered_dock = Renderer::hit_dock(&self.engine, &self.ui, px, py);
             self.ui.picker_hover_cell = None;
             if self.ui.picker_open && Renderer::picker_rect(&self.engine).contains(px, py) {
-                for s in 0..PICKER_PAGE_SIZE {
+                let page_size = Renderer::picker_page_size(&self.engine);
+                for s in 0..page_size {
                     if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
                         self.ui.picker_hover_cell = Some(s);
                         break;
@@ -953,7 +961,7 @@ mod imp {
             &qh,
             surface,
             Layer::Overlay,
-            Some("worldflipper-pet"),
+            Some("pixpet"),
             None,
         );
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -963,6 +971,9 @@ mod imp {
         layer.commit();
 
         assets.ensure_unit(engine.unit.char_idx);
+        let (theme_watcher, sys_dark) = SystemThemeWatcher::new();
+        let mut engine = engine;
+        engine.theme_dark = sys_dark;
 
         let mut app = LayerApp {
             registry_state: RegistryState::new(&globals),
@@ -989,6 +1000,7 @@ mod imp {
             ui: UiState::new(),
             renderer: Renderer::new(),
             state_path,
+            theme_watcher,
             canvas: None,
             slot_dirty: HashMap::new(),
             last_region_key: Vec::new(),

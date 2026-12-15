@@ -10,11 +10,21 @@ use tiny_skia::{
     PixmapPaint, Rect, Stroke, Transform,
 };
 
-pub const DOCK_W: f32 = 240.0;
+pub const DOCK_W: f32 = 226.0;
 pub const DOCK_H: f32 = 28.0;
-pub const PICKER_W: f32 = 312.0;
-pub const PICKER_H: f32 = 84.0;
-pub const PICKER_PAGE_SIZE: usize = 5;
+
+#[derive(Debug, Clone, Copy)]
+pub struct PickerLayout {
+    pub cols: usize,
+    pub rows: usize,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub gap: f32,
+    pub top_h: f32,
+    pub side_w: f32,
+    pub thumb_scale: f32,
+    pub rect: LogicalRect,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockBtn {
@@ -24,11 +34,10 @@ pub enum DockBtn {
     Special = 3,
     Launch = 4,
     AutoRotate = 5,
-    Theme = 6,
-    Quit = 7,
+    Quit = 6,
 }
 
-pub const DOCK_BTN_COUNT: usize = 8;
+pub const DOCK_BTN_COUNT: usize = 7;
 
 pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
     DockBtn::Prev,
@@ -37,7 +46,6 @@ pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
     DockBtn::Special,
     DockBtn::Launch,
     DockBtn::AutoRotate,
-    DockBtn::Theme,
     DockBtn::Quit,
 ];
 
@@ -570,7 +578,7 @@ impl Renderer {
 
     pub fn dock_btn_rects(g: &PetEngine) -> [LogicalRect; DOCK_BTN_COUNT] {
         let bar = Self::dock_bar_rect(g);
-        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0, 22.0];
+        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0];
         let mut out = [LogicalRect {
             x: 0.0,
             y: 0.0,
@@ -611,9 +619,9 @@ impl Renderer {
     pub fn dock_hint(assets: &AssetStore, g: &PetEngine, btn: DockBtn) -> String {
         let m = assets.chars.get(g.unit.char_idx);
         match btn {
-            DockBtn::Prev => "上一位 ★5 角色".into(),
-            DockBtn::Char => "展开 234 位 ★5 选人面板".into(),
-            DockBtn::Next => "下一位 ★5 角色".into(),
+            DockBtn::Prev => "上一位角色".into(),
+            DockBtn::Char => format!("展开角色选单（共 {} 位）", assets.chars.len()),
+            DockBtn::Next => "下一位角色".into(),
             DockBtn::Special => m
                 .map(|c| format!("必杀技：{}", c.skill_jp))
                 .unwrap_or_else(|| "必杀演出".into()),
@@ -624,119 +632,160 @@ impl Renderer {
                 "自动轮播：关（每 30 秒换人）"
             }
             .into(),
-            DockBtn::Theme => if g.theme_dark {
-                "切换为浅色磨砂"
-            } else {
-                "切换为深色磨砂"
-            }
-            .into(),
             DockBtn::Quit => "退出桌宠".into(),
         }
     }
 
-    pub fn picker_rect(g: &PetEngine) -> LogicalRect {
+    pub fn picker_layout(g: &PetEngine) -> PickerLayout {
+        let (cols, rows, cell_w, cell_h, gap, top_h, side_w, pad_x, thumb_scale) =
+            if g.stage_w >= 1480.0 {
+                (10usize, 2usize, 64.0f32, 64.0f32, 6.0f32, 28.0f32, 24.0f32, 12.0f32, 1.25f32)
+            } else if g.stage_w >= 1080.0 {
+                (8, 2, 62.0, 62.0, 5.0, 28.0, 22.0, 12.0, 1.25)
+            } else if g.stage_w >= 460.0 {
+                (6, 2, 60.0, 60.0, 5.0, 26.0, 20.0, 10.0, 1.25)
+            } else {
+                (5, 2, 56.0, 54.0, 4.0, 24.0, 18.0, 8.0, 1.0)
+            };
+        let pw = side_w * 2.0 + pad_x + (cols as f32) * cell_w + ((cols - 1) as f32) * gap;
+        let ph = top_h + (rows as f32) * cell_h + ((rows - 1) as f32) * gap + 8.0;
+
         let bar = Self::dock_bar_rect(g);
-        let top_min = 56.0f32.min((g.stage_h - PICKER_H - 10.0).max(8.0));
-        // Prefer tucking below the dock, or beside the dock along the bottom edge,
-        // so switching characters never covers the pet or center desktop content.
-        if bar.y + bar.h + 6.0 + PICKER_H <= g.stage_h - 8.0 {
-            let px = (bar.x + bar.w * 0.5 - PICKER_W * 0.5)
-                .clamp(10.0, (g.stage_w - PICKER_W - 10.0).max(10.0));
-            return LogicalRect {
+        let top_min = 56.0f32.min((g.stage_h - ph - 10.0).max(8.0));
+        let bottom_y = (g.stage_h - ph - 12.0).max(top_min);
+
+        // Anchor along the bottom edge so switching characters shows plenty of cards
+        // while leaving the center desktop and the pet unobstructed.
+        let rect = if bar.y + bar.h + 8.0 <= bottom_y {
+            let px = (bar.x + bar.w * 0.5 - pw * 0.5)
+                .clamp(10.0, (g.stage_w - pw - 10.0).max(10.0));
+            LogicalRect {
                 x: px,
-                y: bar.y + bar.h + 6.0,
-                w: PICKER_W,
-                h: PICKER_H,
+                y: bottom_y,
+                w: pw,
+                h: ph,
+            }
+        } else if bar.x + bar.w + 10.0 + pw <= g.stage_w - 10.0 {
+            LogicalRect {
+                x: bar.x + bar.w + 10.0,
+                y: bottom_y,
+                w: pw,
+                h: ph,
+            }
+        } else if bar.x - 10.0 - pw >= 10.0 {
+            LogicalRect {
+                x: bar.x - 10.0 - pw,
+                y: bottom_y,
+                w: pw,
+                h: ph,
+            }
+        } else {
+            let px = (bar.x + bar.w * 0.5 - pw * 0.5)
+                .clamp(10.0, (g.stage_w - pw - 10.0).max(10.0));
+            let py = if bar.y - ph - 6.0 >= 8.0 {
+                bar.y - ph - 6.0
+            } else {
+                (bar.y + bar.h + 6.0).min((g.stage_h - ph - 8.0).max(8.0))
             };
-        }
-        if bar.x + bar.w + 8.0 + PICKER_W <= g.stage_w - 10.0 {
-            return LogicalRect {
-                x: bar.x + bar.w + 8.0,
-                y: (bar.y + bar.h - PICKER_H).clamp(top_min, (g.stage_h - PICKER_H - 8.0).max(top_min)),
-                w: PICKER_W,
-                h: PICKER_H,
-            };
-        }
-        if bar.x - 8.0 - PICKER_W >= 10.0 {
-            return LogicalRect {
-                x: bar.x - 8.0 - PICKER_W,
-                y: (bar.y + bar.h - PICKER_H).clamp(top_min, (g.stage_h - PICKER_H - 8.0).max(top_min)),
-                w: PICKER_W,
-                h: PICKER_H,
-            };
-        }
-        let px = (bar.x + bar.w * 0.5 - PICKER_W * 0.5)
-            .clamp(10.0, (g.stage_w - PICKER_W - 10.0).max(10.0));
-        let py = (bar.y - PICKER_H - 6.0).max(8.0);
-        LogicalRect {
-            x: px,
-            y: py,
-            w: PICKER_W,
-            h: PICKER_H,
+            LogicalRect {
+                x: px,
+                y: py,
+                w: pw,
+                h: ph,
+            }
+        };
+
+        PickerLayout {
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+            gap,
+            top_h,
+            side_w,
+            thumb_scale,
+            rect,
         }
     }
 
+    pub fn picker_page_size(g: &PetEngine) -> usize {
+        let pl = Self::picker_layout(g);
+        pl.cols * pl.rows
+    }
+
+    pub fn picker_rect(g: &PetEngine) -> LogicalRect {
+        Self::picker_layout(g).rect
+    }
+
     pub fn picker_close_rect(g: &PetEngine) -> LogicalRect {
-        let p = Self::picker_rect(g);
+        let pl = Self::picker_layout(g);
+        let p = pl.rect;
         LogicalRect {
-            x: p.x + p.w - 20.0,
-            y: p.y + 4.0,
-            w: 15.0,
-            h: 15.0,
+            x: p.x + p.w - 24.0,
+            y: p.y + 5.0,
+            w: 17.0,
+            h: pl.top_h - 10.0,
         }
     }
 
     pub fn picker_gacha_rect(g: &PetEngine) -> LogicalRect {
-        let p = Self::picker_rect(g);
+        let pl = Self::picker_layout(g);
+        let p = pl.rect;
         LogicalRect {
-            x: p.x + p.w - 58.0,
-            y: p.y + 4.0,
-            w: 34.0,
-            h: 15.0,
+            x: p.x + p.w - 68.0,
+            y: p.y + 5.0,
+            w: 38.0,
+            h: pl.top_h - 10.0,
         }
     }
 
     pub fn picker_filter_rect(g: &PetEngine, idx: usize) -> LogicalRect {
-        let p = Self::picker_rect(g);
+        let pl = Self::picker_layout(g);
+        let p = pl.rect;
         LogicalRect {
-            x: p.x + 8.0 + idx as f32 * 17.0,
-            y: p.y + 4.0,
-            w: 15.0,
-            h: 15.0,
+            x: p.x + 10.0 + idx as f32 * 20.0,
+            y: p.y + 5.0,
+            w: 18.0,
+            h: pl.top_h - 10.0,
         }
     }
 
     pub fn picker_cell_rect(g: &PetEngine, slot: usize) -> LogicalRect {
-        let p = Self::picker_rect(g);
-        let cw = 48.0;
-        let ch = 52.0;
-        let gap = 4.0;
-        let start_x = p.x + 28.0;
+        let pl = Self::picker_layout(g);
+        let p = pl.rect;
+        let col = slot % pl.cols;
+        let row = slot / pl.cols;
+        let grid_w = (pl.cols as f32) * pl.cell_w + ((pl.cols - 1) as f32) * pl.gap;
+        let start_x = p.x + (p.w - grid_w) * 0.5;
         LogicalRect {
-            x: start_x + (slot as f32) * (cw + gap),
-            y: p.y + 24.0,
-            w: cw,
-            h: ch,
+            x: start_x + (col as f32) * (pl.cell_w + pl.gap),
+            y: p.y + pl.top_h + (row as f32) * (pl.cell_h + pl.gap),
+            w: pl.cell_w,
+            h: pl.cell_h,
         }
     }
 
     pub fn picker_prev_rect(g: &PetEngine) -> LogicalRect {
-        let p = Self::picker_rect(g);
+        let pl = Self::picker_layout(g);
+        let p = pl.rect;
+        let grid_h = (pl.rows as f32) * pl.cell_h + ((pl.rows - 1) as f32) * pl.gap;
         LogicalRect {
-            x: p.x + 6.0,
-            y: p.y + 24.0,
-            w: 18.0,
-            h: 52.0,
+            x: p.x + 4.0,
+            y: p.y + pl.top_h,
+            w: pl.side_w,
+            h: grid_h,
         }
     }
 
     pub fn picker_next_rect(g: &PetEngine) -> LogicalRect {
-        let p = Self::picker_rect(g);
+        let pl = Self::picker_layout(g);
+        let p = pl.rect;
+        let grid_h = (pl.rows as f32) * pl.cell_h + ((pl.rows - 1) as f32) * pl.gap;
         LogicalRect {
-            x: p.x + p.w - 24.0,
-            y: p.y + 24.0,
-            w: 18.0,
-            h: 52.0,
+            x: p.x + p.w - pl.side_w - 4.0,
+            y: p.y + pl.top_h,
+            w: pl.side_w,
+            h: grid_h,
         }
     }
 
@@ -1201,29 +1250,31 @@ impl Renderer {
         }
         */
 
-        // 6. Ultra-Compact Translucent 1-Row Character Strip (never blocks center desktop!)
+        // 6. Responsive Translucent 2-Row Bottom Character Drawer (10–20 cards/page)
         if ui.picker_open {
-            let pr = Self::picker_rect(g);
+            let pl = Self::picker_layout(g);
+            let pr = pl.rect;
+            let page_size = pl.cols * pl.rows;
             let list = assets.filter(ui.picker_filter, &g.favs, &ui.picker_search);
             let total = list.len();
-            let pages = ((total + PICKER_PAGE_SIZE - 1) / PICKER_PAGE_SIZE).max(1);
+            let pages = ((total + page_size - 1) / page_size).max(1);
             let page = ui.picker_page.min(pages - 1);
 
             fill_rrect(
                 pm,
                 LogicalRect {
                     x: pr.x + 1.0,
-                    y: pr.y + 2.0,
+                    y: pr.y + 2.5,
                     w: pr.w,
                     h: pr.h,
                 },
-                9.0,
+                10.0,
                 with_alpha(th.shadow, 0.8),
                 xf,
             );
             // Airy translucent surface so desktop content remains gently visible behind it.
-            fill_rrect(pm, pr, 9.0, with_alpha(th.bg, 0.86), xf);
-            stroke_rrect(pm, pr, 9.0, 1.0, with_alpha(th.border, 0.9), xf);
+            fill_rrect(pm, pr, 10.0, with_alpha(th.bg, 0.86), xf);
+            stroke_rrect(pm, pr, 10.0, 1.0, with_alpha(th.border, 0.9), xf);
 
             for i in 0..8 {
                 let fr = Self::picker_filter_rect(g, i);
@@ -1236,15 +1287,15 @@ impl Renderer {
                 };
                 let active = ui.picker_filter == val;
                 if active {
-                    fill_rrect(pm, fr, 4.0, th.card_hover, xf);
-                    stroke_rrect(pm, fr, 4.0, 1.0, th.accent, xf);
+                    fill_rrect(pm, fr, 4.5, th.card_hover, xf);
+                    stroke_rrect(pm, fr, 4.5, 1.0, th.accent, xf);
                 }
                 if i == 0 {
                     self.draw_text_centered(
                         pm,
                         "全",
                         fr,
-                        9.0,
+                        9.6,
                         active,
                         if active { th.fg } else { th.muted },
                         dpr,
@@ -1256,7 +1307,7 @@ impl Renderer {
                         pm,
                         "★",
                         fr,
-                        9.8,
+                        10.4,
                         true,
                         Color::from_rgba8(245, 198, 56, 255),
                         dpr,
@@ -1265,7 +1316,7 @@ impl Renderer {
                     );
                 } else {
                     let (cx, cy) = fr.center();
-                    let rad = if active { 4.0 } else { 3.1 };
+                    let rad = if active { 4.4 } else { 3.5 };
                     if let Some(ep) = ellipse_path(cx, cy, rad, rad) {
                         pm.fill_path(
                             &ep,
@@ -1278,22 +1329,28 @@ impl Renderer {
                 }
             }
 
-            // Compact page / search counter nestled between filters and ★抽
+            // Page / search indicator nestled cleanly between filters and ★抽
             let mid = if ui.picker_search.is_empty() {
-                format!("{}/{}", page + 1, pages)
+                if pr.w >= 540.0 {
+                    format!("{} / {}  ·  共 {} 位  ·  输入搜索 / 右键收藏", page + 1, pages, total)
+                } else {
+                    format!("{}/{} ({})", page + 1, pages, total)
+                }
             } else {
-                format!("{}({})", ui.picker_search, total)
+                format!("{} ({})", ui.picker_search, total)
             };
+            let mid_x = pr.x + 174.0;
+            let mid_w = (pr.w - 68.0 - 174.0 - 6.0).max(48.0);
             self.draw_text_centered(
                 pm,
                 &mid,
                 LogicalRect {
-                    x: pr.x + 148.0,
-                    y: pr.y + 4.0,
-                    w: 102.0,
-                    h: 15.0,
+                    x: mid_x,
+                    y: pr.y + 5.0,
+                    w: mid_w,
+                    h: pl.top_h - 10.0,
                 },
-                8.8,
+                9.2,
                 false,
                 th.muted,
                 dpr,
@@ -1302,13 +1359,13 @@ impl Renderer {
             );
 
             let gr = Self::picker_gacha_rect(g);
-            fill_rrect(pm, gr, 4.0, th.card, xf);
-            stroke_rrect(pm, gr, 4.0, 1.0, Color::from_rgba8(235, 184, 52, 255), xf);
+            fill_rrect(pm, gr, 4.5, th.card, xf);
+            stroke_rrect(pm, gr, 4.5, 1.0, Color::from_rgba8(235, 184, 52, 255), xf);
             self.draw_text_centered(
                 pm,
                 "★抽",
                 gr,
-                8.8,
+                9.4,
                 true,
                 Color::from_rgba8(240, 190, 56, 255),
                 dpr,
@@ -1318,27 +1375,27 @@ impl Renderer {
 
             let xr = Self::picker_close_rect(g);
             let mut xb = PathBuilder::new();
-            xb.move_to(xr.x + 4.0, xr.y + 4.0);
-            xb.line_to(xr.x + xr.w - 4.0, xr.y + xr.h - 4.0);
-            xb.move_to(xr.x + xr.w - 4.0, xr.y + 4.0);
-            xb.line_to(xr.x + 4.0, xr.y + xr.h - 4.0);
+            xb.move_to(xr.x + 4.5, xr.y + 4.5);
+            xb.line_to(xr.x + xr.w - 4.5, xr.y + xr.h - 4.5);
+            xb.move_to(xr.x + xr.w - 4.5, xr.y + 4.5);
+            xb.line_to(xr.x + 4.5, xr.y + xr.h - 4.5);
             if let Some(xp) = xb.finish() {
                 let st = Stroke {
-                    width: 1.4,
+                    width: 1.5,
                     line_cap: LineCap::Round,
                     ..Stroke::default()
                 };
                 pm.stroke_path(&xp, &paint_solid(th.muted), &st, xf, None);
             }
 
-            // Left / Right crisp chevron buttons flanking the 5-character strip
+            // Left / Right crisp chevron buttons flanking the 2-row character grid
             let prev_r = Self::picker_prev_rect(g);
             let next_r = Self::picker_next_rect(g);
             self.draw_text_centered(
                 pm,
                 "◀",
                 prev_r,
-                9.2,
+                10.5,
                 false,
                 if page > 0 { th.fg } else { with_alpha(th.muted, 0.45) },
                 dpr,
@@ -1349,7 +1406,7 @@ impl Renderer {
                 pm,
                 "▶",
                 next_r,
-                9.2,
+                10.5,
                 false,
                 if page + 1 < pages {
                     th.fg
@@ -1362,8 +1419,9 @@ impl Renderer {
             );
 
             let cur_ci = g.unit.char_idx;
-            for s in 0..PICKER_PAGE_SIZE {
-                let idx_in_list = page * PICKER_PAGE_SIZE + s;
+            let draw_sz = (THUMB_CELL as f32) * pl.thumb_scale;
+            for s in 0..page_size {
+                let idx_in_list = page * page_size + s;
                 if idx_in_list >= total {
                     break;
                 }
@@ -1377,15 +1435,15 @@ impl Renderer {
                 fill_rrect(
                     pm,
                     cell,
-                    6.0,
+                    7.0,
                     with_alpha(if is_hov { th.card_hover } else { th.card }, 0.90),
                     xf,
                 );
                 stroke_rrect(
                     pm,
                     cell,
-                    6.0,
-                    if is_cur { 1.5 } else { 0.85 },
+                    7.0,
+                    if is_cur { 1.6 } else { 0.85 },
                     if is_cur { cm.elem.color() } else { th.border },
                     xf,
                 );
@@ -1400,10 +1458,12 @@ impl Renderer {
                         THUMB_CELL as i32,
                         THUMB_CELL as i32,
                     ) {
-                        let pxf = xf.pre_translate(
-                            (cell.x + cell.w * 0.5 - 16.0).round(),
-                            (cell.y + 3.0).round(),
-                        );
+                        let pxf = xf
+                            .pre_translate(
+                                (cell.x + (cell.w - draw_sz) * 0.5).round(),
+                                (cell.y + 3.0).round(),
+                            )
+                            .pre_scale(pl.thumb_scale, pl.thumb_scale);
                         let paint = PixmapPaint {
                             quality: FilterQuality::Nearest,
                             ..PixmapPaint::default()
@@ -1417,12 +1477,12 @@ impl Renderer {
                         pm,
                         "★",
                         LogicalRect {
-                            x: cell.x + cell.w - 11.0,
-                            y: cell.y + 1.0,
-                            w: 10.0,
-                            h: 10.0,
+                            x: cell.x + cell.w - 13.0,
+                            y: cell.y + 2.0,
+                            w: 11.0,
+                            h: 11.0,
                         },
-                        8.4,
+                        9.0,
                         true,
                         Color::from_rgba8(245, 198, 56, 255),
                         dpr,
@@ -1436,11 +1496,11 @@ impl Renderer {
                     &cm.name_jp,
                     LogicalRect {
                         x: cell.x + 2.0,
-                        y: cell.y + cell.h - 14.0,
+                        y: cell.y + cell.h - 15.5,
                         w: cell.w - 4.0,
-                        h: 12.5,
+                        h: 13.5,
                     },
-                    7.8,
+                    if pl.cell_w >= 60.0 { 8.6 } else { 8.0 },
                     is_cur,
                     if is_cur { th.fg } else { th.muted },
                     dpr,
@@ -1627,16 +1687,6 @@ impl Renderer {
                                 xf,
                                 None,
                             );
-                        }
-                    }
-                    DockBtn::Theme => {
-                        let col = with_alpha(th.muted, al);
-                        if let Some(c) = ellipse_path(cx, cy, 3.6, 3.6) {
-                            if dark_theme {
-                                pm.stroke_path(&c, &paint_solid(col), &icon_stroke, xf, None);
-                            } else {
-                                pm.fill_path(&c, &paint_solid(col), FillRule::Winding, xf, None);
-                            }
                         }
                     }
                     DockBtn::Quit => {
