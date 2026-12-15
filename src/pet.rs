@@ -845,6 +845,9 @@ impl PetEngine {
         };
         if let Some(idx) = assets.find_by_dev(&st.char_dev) {
             self.unit.char_idx = idx;
+            self.unit.home_cursor = 0;
+            // Refresh startup greeting so it matches the restored character, not default Clarisse.
+            self.speak_line(assets, true);
         }
         self.auto_roam = st.auto_roam;
         self.auto_rotate = st.auto_rotate;
@@ -955,6 +958,7 @@ mod tests {
         let mut g2 = PetEngine::new(&assets, 1280.0, 720.0);
         assert!(g2.load_state(&assets, &tmp));
         assert_eq!(g2.unit.char_idx, fox);
+        assert_eq!(g2.speech.text, assets.chars[fox].curated_lines[0]);
         assert!(g2.auto_rotate);
         assert!(g2.favs[fox]);
         let _ = fs::remove_file(&tmp);
