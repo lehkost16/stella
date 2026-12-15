@@ -453,18 +453,18 @@ mod imp {
                         return;
                     }
                     return;
-                } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py)
-                    && !(button == BTN_RIGHT && self.engine.hit_unit(px, py))
-                {
+                } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py) {
                     self.ui.picker_open = false;
                 }
             }
 
             if button == BTN_RIGHT {
                 if self.engine.hit_unit(px, py) {
+                    self.ui.picker_open = false;
                     self.pressing_right_unit = true;
                     self.press_pos = (px, py);
-                    self.dragging_aim = false;
+                    self.dragging_aim = true;
+                    self.engine.begin_drag_aim(px, py);
                 }
                 return;
             }
@@ -520,12 +520,8 @@ mod imp {
         fn handle_release(&mut self, button: u32) {
             if button == BTN_RIGHT && self.pressing_right_unit {
                 self.pressing_right_unit = false;
-                if self.dragging_aim {
-                    self.dragging_aim = false;
-                    self.engine.release_drag_aim(&self.assets);
-                } else {
-                    self.ui.picker_open = !self.ui.picker_open;
-                }
+                self.dragging_aim = false;
+                self.engine.release_drag_aim(&self.assets);
                 return;
             }
             if button == BTN_LEFT && self.pressing_launch_btn {
@@ -582,7 +578,7 @@ mod imp {
 
             if self.pressing_left_unit {
                 if !self.dragging_move
-                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
+                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 6.0
                 {
                     self.dragging_move = true;
                     self.ui.picker_open = false;
@@ -593,10 +589,11 @@ mod imp {
                 }
             }
 
-            if self.pressing_right_unit || self.pressing_launch_btn {
-                let thresh = if self.pressing_launch_btn { 8.0 } else { 10.0 };
+            if self.pressing_right_unit {
+                self.engine.update_drag_aim(px, py);
+            } else if self.pressing_launch_btn {
                 if !self.dragging_aim
-                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > thresh
+                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
                 {
                     self.dragging_aim = true;
                     self.ui.picker_open = false;

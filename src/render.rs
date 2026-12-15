@@ -969,7 +969,7 @@ impl Renderer {
             let dx = g.drag_origin.0 - g.drag_curr.0;
             let dy = g.drag_origin.1 - g.drag_curr.1;
             let pull = dx.hypot(dy);
-            if pull >= 8.0 {
+            if pull >= 4.0 {
                 let power = (pull / 110.0).min(1.0);
                 let ac = Color::from_rgba(
                     0.32 + power * 0.64,

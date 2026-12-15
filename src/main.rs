@@ -246,8 +246,15 @@ impl App {
     fn update_input_region(&mut self) {
         let Some(win) = &self.window else { return };
         if let Some(wr) = &mut self.wayland_reg {
-            if !self.engine.fullscreen_mode
-                && (self.ui.hovered || self.ui.picker_open || self.dragging_aim || self.dragging_move)
+            let full_grab = self.pressing_left_unit
+                || self.pressing_right_unit
+                || self.pressing_launch_btn;
+            if full_grab
+                || (!self.engine.fullscreen_mode
+                    && (self.ui.hovered
+                        || self.ui.picker_open
+                        || self.dragging_aim
+                        || self.dragging_move))
             {
                 let sz = win.inner_size().to_logical::<f32>(win.scale_factor());
                 wr.set_rects(&[render::LogicalRect {
@@ -463,7 +470,7 @@ impl ApplicationHandler for App {
 
                 if self.pressing_left_unit {
                     if !self.dragging_move
-                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
+                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 6.0
                     {
                         self.dragging_move = true;
                         self.ui.picker_open = false;
@@ -474,10 +481,11 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                if self.pressing_right_unit || self.pressing_launch_btn {
-                    let thresh = if self.pressing_launch_btn { 8.0 } else { 10.0 };
+                if self.pressing_right_unit {
+                    self.engine.update_drag_aim(px, py);
+                } else if self.pressing_launch_btn {
                     if !self.dragging_aim
-                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > thresh
+                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
                     {
                         self.dragging_aim = true;
                         self.ui.picker_open = false;
@@ -522,12 +530,9 @@ impl ApplicationHandler for App {
                 if state == ElementState::Released && button == MouseButton::Right {
                     if self.pressing_right_unit {
                         self.pressing_right_unit = false;
-                        if self.dragging_aim {
-                            self.dragging_aim = false;
-                            self.engine.release_drag_aim(&self.assets);
-                        } else {
-                            self.ui.picker_open = !self.ui.picker_open;
-                        }
+                        self.dragging_aim = false;
+                        self.engine.release_drag_aim(&self.assets);
+                        self.update_input_region();
                         if let Some(win) = &self.window {
                             win.request_redraw();
                         }
@@ -651,18 +656,22 @@ impl ApplicationHandler for App {
                             win.request_redraw();
                         }
                         return;
-                    } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py)
-                        && !(button == MouseButton::Right && self.engine.hit_unit(px, py))
-                    {
+                    } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py) {
                         self.ui.picker_open = false;
                     }
                 }
 
                 if button == MouseButton::Right {
                     if self.engine.hit_unit(px, py) {
+                        self.ui.picker_open = false;
                         self.pressing_right_unit = true;
                         self.press_pos = (px, py);
-                        self.dragging_aim = false;
+                        self.dragging_aim = true;
+                        self.engine.begin_drag_aim(px, py);
+                        self.update_input_region();
+                        if let Some(win) = &self.window {
+                            win.request_redraw();
+                        }
                     }
                     return;
                 }
