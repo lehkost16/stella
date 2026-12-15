@@ -290,33 +290,28 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
-        let speech_fading = self.engine.speech.t > 0.0
-            && (self.engine.speech.t < 0.40
-                || (self.engine.speech.max_t - self.engine.speech.t) < 0.16);
-        let fast = self.engine.needs_fast_tick()
-            || self.ui.hovered
-            || speech_fading
-            || self.input.has_pending_click();
-        let interval = if fast {
+        let target = if (self.ui.hovered || self.ui.picker_open) && !self.input.is_dragging() {
+            1.0
+        } else {
+            0.0
+        };
+        let dock_moving = (self.ui.dock_alpha - target).abs() >= 0.01;
+        let hold = self.ui.hovered || self.ui.picker_open;
+        let interval = if dock_moving || self.input.has_pending_click() {
             Duration::from_millis(16)
         } else {
-            Duration::from_millis(120)
+            self.engine.next_tick_delay(hold)
         };
 
         if dt >= interval.as_secs_f32() {
             self.last_tick = now;
+            self.engine.on_battery = self.theme_watcher.poll_on_battery();
             let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
-            let hold = self.ui.hovered || self.ui.picker_open;
             let changed = self.engine.step(&self.assets, dt, hold) || pending_fired;
             self.sync_sprite();
 
-            let target = if (self.ui.hovered || self.ui.picker_open) && !self.input.is_dragging() {
-                1.0
-            } else {
-                0.0
-            };
-            let dock_moving = (self.ui.dock_alpha - target).abs() >= 0.01;
-            self.ui.dock_alpha += (target - self.ui.dock_alpha) * (dt * 12.0).min(1.0);
+            let anim_dt = dt.clamp(0.0, 0.05);
+            self.ui.dock_alpha += (target - self.ui.dock_alpha) * (anim_dt * 12.0).min(1.0);
             if (self.ui.dock_alpha - target).abs() < 0.01 {
                 self.ui.dock_alpha = target;
             }
@@ -334,7 +329,14 @@ impl ApplicationHandler for App {
                 }
             }
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + interval));
+        let next_wait = if (self.ui.dock_alpha - target).abs() >= 0.01
+            || self.input.has_pending_click()
+        {
+            Duration::from_millis(16)
+        } else {
+            self.engine.next_tick_delay(hold)
+        };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + next_wait));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
@@ -604,6 +606,7 @@ fn main() {
     let (theme_watcher, sys_dark) = SystemThemeWatcher::new();
     let mut engine = engine;
     engine.theme_dark = sys_dark;
+    engine.on_battery = theme_watcher.on_battery();
     let event_loop = EventLoop::new().expect("create event loop");
     let mut app = App {
         assets,

@@ -2,6 +2,7 @@ use crate::assets::{AssetStore, Element, SkillShape, UnitSeq};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PetPhase {
@@ -76,7 +77,7 @@ impl Default for PetUnit {
             bounce_count: 0,
             phase: PetPhase::Idle,
             phase_t: 0.0,
-            ai_timer: 0.9,
+            ai_timer: 3.5,
             stroll_vx: 80.0,
             stroll_vy: 0.0,
             squash_t: 0.0,
@@ -155,6 +156,7 @@ pub struct PetEngine {
     pub rotate_filter: i32,
     pub fullscreen_mode: bool,
     pub theme_dark: bool,
+    pub on_battery: bool,
 
     pub unit: PetUnit,
     pub particles: Vec<Particle>,
@@ -184,6 +186,7 @@ impl PetEngine {
             rotate_filter: -1,
             fullscreen_mode: true,
             theme_dark: true,
+            on_battery: false,
             unit: PetUnit::default(),
             particles: Vec::new(),
             skill_rings: Vec::new(),
@@ -194,7 +197,7 @@ impl PetEngine {
             drag_curr: (0.0, 0.0),
             drag_grab_offset: (0.0, 0.0),
             clock_t: 0.0,
-            idle_chatter_t: 14.0,
+            idle_chatter_t: 24.0,
             rng: 0x9e37_79b9_7f4a_7c15,
         };
         let idx = assets.find_by_dev("clarisse").unwrap_or(0);
@@ -257,6 +260,14 @@ impl PetEngine {
     fn randf(&mut self, lo: f32, hi: f32) -> f32 {
         let u = (self.rand_u32() as f32) / (u32::MAX as f32);
         lo + (hi - lo) * u
+    }
+
+    fn idle_rest_secs(&mut self) -> f32 {
+        if self.on_battery {
+            self.randf(14.0, 26.0)
+        } else {
+            self.randf(5.5, 12.0)
+        }
     }
 
     fn spawn_fx(
@@ -478,7 +489,7 @@ impl PetEngine {
         self.unit.vy = 0.0;
         self.unit.squash_t = 0.75;
         // Rest calmly where the user placed the pet before resuming 2D roaming.
-        self.unit.ai_timer = self.randf(3.8, 5.5);
+        self.unit.ai_timer = self.randf(9.0, 14.0);
     }
 
     pub fn begin_drag_aim(&mut self, px: f32, py: f32) {
@@ -938,19 +949,44 @@ impl PetEngine {
         }
     }
 
-    pub fn needs_fast_tick(&self) -> bool {
-        !self.particles.is_empty()
+    /// Adaptive sleep cadence: 60 FPS for action/FX, 30 FPS for calm strolling, exact sleep when idle.
+    pub fn next_tick_delay(&self, hold_for_hover: bool) -> Duration {
+        let speech_fading = self.speech.t > 0.0
+            && (self.speech.t < 0.40 || (self.speech.max_t - self.speech.t) < 0.16);
+        let active_fx = !self.particles.is_empty()
             || !self.skill_rings.is_empty()
             || self.drag_active
-            || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
+            || speech_fading
+            || !matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll);
+        if active_fx {
+            return Duration::from_millis(16);
+        }
+        if self.unit.phase == PetPhase::Stroll {
+            // Walk sprite cycles at ~8-12 FPS; 30 FPS keeps movement smooth while halving compositor wakeups.
+            return Duration::from_millis(33);
+        }
+        // Calm idle: sleep until the earliest real timer (capped at 4s so live theme/power switches update).
+        let mut wait_s = 4.0f32;
+        if self.auto_roam && !hold_for_hover {
+            wait_s = wait_s.min(self.unit.ai_timer.max(0.05));
+        }
+        if self.speech.t > 0.40 {
+            wait_s = wait_s.min((self.speech.t - 0.40).max(0.05));
+        } else if self.auto_roam && self.speech.t <= 0.0 {
+            wait_s = wait_s.min(self.idle_chatter_t.max(0.05));
+        }
+        if self.auto_rotate && !hold_for_hover {
+            wait_s = wait_s.min(self.rotate_timer.max(0.05));
+        }
+        Duration::from_secs_f32(wait_s.clamp(0.05, 4.0))
     }
 
     /// Returns true if any visual state changed during this step (allows 0% idle CPU when false).
     /// When `hold_for_hover` is true, autonomous strolling pauses so the hover dock never runs away.
     pub fn step(&mut self, assets: &AssetStore, dt: f32, hold_for_hover: bool) -> bool {
-        // Use wall_dt for slow real-time timers so 120ms idle ticks stay accurate to wall clock.
-        let wall_dt = dt.clamp(0.0, 0.5);
+        // Use wall_dt for real-time idle countdowns so multi-second kernel sleeps stay accurate.
+        let wall_dt = dt.clamp(0.0, 10.0);
         let dt = dt.clamp(0.0, 0.05);
         self.clock_t += dt;
         let mut visual_changed = !self.particles.is_empty()
@@ -967,7 +1003,8 @@ impl PetEngine {
         if self.speech.t > 0.0 {
             let was_fading = self.speech.t < 0.40
                 || (self.speech.max_t - self.speech.t) < 0.16;
-            self.speech.t = (self.speech.t - dt).max(0.0);
+            let step_t = if was_fading { dt } else { wall_dt };
+            self.speech.t = (self.speech.t - step_t).max(0.0);
             if self.speech.t == 0.0 {
                 self.speech.text.clear();
                 visual_changed = true;
@@ -978,7 +1015,11 @@ impl PetEngine {
         if self.auto_roam {
             self.idle_chatter_t -= wall_dt;
             if self.idle_chatter_t <= 0.0 {
-                self.idle_chatter_t = self.randf(20.0, 36.0);
+                self.idle_chatter_t = if self.on_battery {
+                    self.randf(55.0, 90.0)
+                } else {
+                    self.randf(36.0, 62.0)
+                };
                 if self.speech.t <= 0.0
                     && matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll)
                 {
@@ -1177,7 +1218,7 @@ impl PetEngine {
                     self.unit.vx = self.unit.resume_pinball_vx;
                     self.unit.vy = 28.0;
                 } else {
-                    let wait = self.randf(0.8, 1.8);
+                    let wait = self.idle_rest_secs() * 0.7;
                     self.unit.phase = PetPhase::Idle;
                     self.unit.phase_t = 0.0;
                     self.unit.y = self.unit.y.clamp(self.top_roam_y(), fl_y);
@@ -1194,7 +1235,7 @@ impl PetEngine {
         if ph == PetPhase::Cheer {
             self.unit.ai_timer -= dt;
             if self.unit.ai_timer <= 0.0 {
-                let wait = self.randf(0.7, 1.7);
+                let wait = self.idle_rest_secs() * 0.7;
                 self.unit.phase = PetPhase::Idle;
                 self.unit.phase_t = 0.0;
                 self.unit.ai_timer = wait;
@@ -1283,7 +1324,7 @@ impl PetEngine {
                     } else {
                         u.phase = PetPhase::Idle;
                         u.phase_t = 0.0;
-                        u.ai_timer = 1.0;
+                        u.ai_timer = 4.5;
                     }
                     u.bounce_count = 0;
                 }
@@ -1303,30 +1344,35 @@ impl PetEngine {
 
         if !self.auto_roam || hold_for_hover {
             if self.unit.phase == PetPhase::Stroll {
+                let wait = self.idle_rest_secs() * 0.5;
                 self.unit.phase = PetPhase::Idle;
                 self.unit.phase_t = 0.0;
-                self.unit.ai_timer = 0.7;
+                self.unit.ai_timer = wait;
                 visual_changed = true;
             }
             return visual_changed;
         }
 
-        self.unit.ai_timer -= dt;
+        if ph == PetPhase::Idle {
+            self.unit.ai_timer -= wall_dt;
+        } else {
+            self.unit.ai_timer -= dt;
+        }
         let top_y = self.top_roam_y();
         if ph == PetPhase::Idle && self.unit.ai_timer <= 0.0 {
-            let roll = self.rand_u32() % 11;
-            if roll <= 1 {
+            let roll = self.rand_u32() % 14;
+            if !self.on_battery && roll == 0 {
                 self.launch_random_pinball(assets);
             } else {
-                // Free 2D roaming across the whole desktop (up/down/left/right/diagonal).
+                // Calm 2D roaming across the desktop (up/down/left/right/diagonal).
                 let margin_x = 42.0f32.min(self.stage_w * 0.25);
                 let tx = self.randf(margin_x, (self.stage_w - margin_x).max(margin_x + 1.0));
                 let ty = self.randf(top_y, fl_y.max(top_y + 1.0));
                 let dx = tx - self.unit.x;
                 let dy = ty - self.unit.y;
                 let dist = dx.hypot(dy).max(1.0);
-                let spd = self.randf(78.0, 112.0);
-                let dur = (dist / spd).clamp(1.2, 4.4);
+                let spd = self.randf(64.0, 92.0);
+                let dur = (dist / spd).clamp(1.2, 3.0);
                 let vx = (dx / dist) * spd;
                 let vy = (dy / dist) * spd;
                 self.unit.phase = PetPhase::Stroll;
@@ -1360,7 +1406,7 @@ impl PetEngine {
                 u.stroll_vy = -u.stroll_vy.abs();
             }
             if u.ai_timer <= 0.0 {
-                let wait = self.randf(0.7, 2.0);
+                let wait = self.idle_rest_secs();
                 self.unit.phase = PetPhase::Idle;
                 self.unit.phase_t = 0.0;
                 self.unit.ai_timer = wait;
@@ -1597,6 +1643,18 @@ mod tests {
             }
         }
         assert!(moved_y && (g.unit.x - sx).abs() > 1.0);
+
+        // Adaptive tick cadence: 30 FPS while strolling, multi-second exact sleep when calm idle
+        g.particles.clear();
+        g.skill_rings.clear();
+        g.speech.t = 0.0;
+        g.unit.squash_t = 0.0;
+        g.unit.phase = PetPhase::Stroll;
+        assert_eq!(g.next_tick_delay(false), Duration::from_millis(33));
+        g.unit.phase = PetPhase::Idle;
+        g.unit.ai_timer = 8.0;
+        g.idle_chatter_t = 30.0;
+        assert!(g.next_tick_delay(false) >= Duration::from_secs(3));
 
         // Auto-rotate: switches cleanly when idle & persists in state JSON
         let fox = assets.find_by_dev("fox_oracle").expect("fox_oracle");

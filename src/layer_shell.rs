@@ -8,7 +8,6 @@ mod imp {
     use crate::input::{InputController, PointerBtn};
     use crate::render::{LogicalRect, Renderer, UiState};
     use crate::theme::SystemThemeWatcher;
-    use calloop::timer::{TimeoutAction, Timer};
     use calloop::EventLoop;
     use calloop_wayland_source::WaylandSource;
     use smithay_client_toolkit::{
@@ -94,6 +93,7 @@ mod imp {
         frac_scale_120: Option<u32>,
         configured: bool,
         needs_redraw: bool,
+        wake_now: bool,
         exit: bool,
         kb_on_demand: bool,
 
@@ -325,11 +325,26 @@ mod imp {
             self.layer.commit();
         }
 
+        fn next_delay(&self) -> Duration {
+            let target = if (self.ui.hovered || self.ui.picker_open) && !self.input.is_dragging() {
+                1.0
+            } else {
+                0.0
+            };
+            let dock_moving = (self.ui.dock_alpha - target).abs() >= 0.01;
+            if dock_moving || self.input.has_pending_click() {
+                return Duration::from_millis(16);
+            }
+            self.engine
+                .next_tick_delay(self.ui.hovered || self.ui.picker_open)
+        }
+
         fn step_and_draw(&mut self) -> Duration {
             let now = Instant::now();
             let dt = now.duration_since(self.last_tick).as_secs_f32();
             self.last_tick = now;
 
+            self.engine.on_battery = self.theme_watcher.poll_on_battery();
             let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
             let hold = self.ui.hovered || self.ui.picker_open;
             let engine_dirty = self.engine.step(&self.assets, dt, hold) || pending_fired;
@@ -341,7 +356,8 @@ mod imp {
                 0.0
             };
             let dock_moving = (self.ui.dock_alpha - target).abs() >= 0.01;
-            self.ui.dock_alpha += (target - self.ui.dock_alpha) * (dt * 12.0).min(1.0);
+            let anim_dt = dt.clamp(0.0, 0.05);
+            self.ui.dock_alpha += (target - self.ui.dock_alpha) * (anim_dt * 12.0).min(1.0);
             if (self.ui.dock_alpha - target).abs() < 0.01 {
                 self.ui.dock_alpha = target;
             }
@@ -357,18 +373,7 @@ mod imp {
                 self.draw_frame();
             }
 
-            let speech_fading = self.engine.speech.t > 0.0
-                && (self.engine.speech.t < 0.40
-                    || (self.engine.speech.max_t - self.engine.speech.t) < 0.16);
-            let fast = self.engine.needs_fast_tick()
-                || dock_moving
-                || speech_fading
-                || self.input.has_pending_click();
-            if fast {
-                Duration::from_millis(16)
-            } else {
-                Duration::from_millis(120)
-            }
+            self.next_delay()
         }
     }
 
@@ -629,6 +634,7 @@ mod imp {
                     }
                 }
                 self.needs_redraw = true;
+                self.wake_now = true;
                 self.draw_frame();
             }
         }
@@ -727,6 +733,7 @@ mod imp {
             }
             if dirty {
                 self.needs_redraw = true;
+                self.wake_now = true;
                 self.draw_frame();
             }
         }
@@ -811,6 +818,7 @@ mod imp {
         let (theme_watcher, sys_dark) = SystemThemeWatcher::new();
         let mut engine = engine;
         engine.theme_dark = sys_dark;
+        engine.on_battery = theme_watcher.on_battery();
 
         let mut app = LayerApp {
             registry_state: RegistryState::new(&globals),
@@ -830,6 +838,7 @@ mod imp {
             frac_scale_120: None,
             configured: false,
             needs_redraw: true,
+            wake_now: false,
             exit: false,
             kb_on_demand: false,
             assets,
@@ -850,18 +859,23 @@ mod imp {
             Err(_) => return Err((app.assets, app.engine, app.state_path)),
         };
         let handle = event_loop.handle();
-        let _ = WaylandSource::new(conn, event_queue).insert(handle.clone());
-        let _ = handle.insert_source(Timer::immediate(), |_, _, state: &mut LayerApp| {
-            let next = state.step_and_draw();
-            TimeoutAction::ToDuration(next)
-        });
+        let _ = WaylandSource::new(conn, event_queue).insert(handle);
 
+        // Sleep cleanly inside epoll_wait until exact next timer or Wayland input event (0% idle CPU).
+        let mut next_tick_at = Instant::now();
         while !app.exit {
-            if event_loop
-                .dispatch(Some(Duration::from_millis(80)), &mut app)
-                .is_err()
-            {
+            let wait = next_tick_at.saturating_duration_since(Instant::now());
+            if event_loop.dispatch(Some(wait), &mut app).is_err() {
                 break;
+            }
+            let now = Instant::now();
+            if now >= next_tick_at {
+                let delay = app.step_and_draw();
+                next_tick_at = Instant::now() + delay;
+            } else if app.wake_now {
+                app.wake_now = false;
+                let delay = app.next_delay();
+                next_tick_at = next_tick_at.min(now + delay);
             }
         }
         app.save_now();
