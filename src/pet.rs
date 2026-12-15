@@ -128,7 +128,7 @@ pub struct SpeechBubble {
 }
 
 pub const SPRITE_SCALE: f32 = 3.0;
-pub const AUTO_ROTATE_INTERVAL: f32 = 30.0;
+pub const AUTO_ROTATE_INTERVAL: f32 = 300.0;
 
 fn default_true() -> bool {
     true

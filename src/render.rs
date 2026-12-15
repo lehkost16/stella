@@ -1218,9 +1218,9 @@ impl Renderer {
             .into(),
             DockBtn::Launch => "点按弹射 · 拖拽拉弓".into(),
             DockBtn::AutoRotate => if g.auto_rotate {
-                "自动轮播：开（每 30 秒换人）"
+                "自动轮播：开（每 5 分钟换人）"
             } else {
-                "自动轮播：关（每 30 秒换人）"
+                "自动轮播：关（每 5 分钟换人）"
             }
             .into(),
             DockBtn::Quit => "退出".into(),

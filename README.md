@@ -28,4 +28,4 @@ stella --render-preview preview.png
 - **Dock `⚡` (or `Space`)**: Left-click casts the character's crisp pure-pixel skill motion (`skill_ready` + compact element-specific pixel ring & particles); right-click toggles **pinball apex auto-cast** ON/OFF (triggers only at the top of a pinball arc, never while casually strolling).
 - **Right-drag**: Immediately pull slingshot arrow & launch pinball-bouncing across your desktop (does not open the picker).
 - **Click character name on dock**: Open translucent 2-row character drawer right beside the character (element/★ filter, scroll pages, type to search, right-click card to favorite, `★抽` random).
-- **Hover dock**: `< • 角色名 > | ⚡施法(左放/右自动开关) · ↗弹射/拉弓 · ↻自动轮播(30s) · ×退出`.
+- **Hover dock**: `< • 角色名 > | ⚡施法(左放/右自动开关) · ↗弹射/拉弓 · ↻自动轮播(5m) · ×退出`.
