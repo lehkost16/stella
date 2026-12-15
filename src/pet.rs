@@ -244,7 +244,7 @@ impl PetEngine {
     }
 
     pub fn hit_unit(&self, px: f32, py: f32) -> bool {
-        let r = 24.0 * (SPRITE_SCALE / 3.0) + 10.0;
+        let r = 26.0 * (SPRITE_SCALE / 3.0) + 12.0;
         let cy = self.unit.y - 18.0 * (SPRITE_SCALE / 3.0);
         (px - self.unit.x).hypot(py - cy) <= r
     }

@@ -625,7 +625,7 @@ impl Renderer {
             DockBtn::Special => m
                 .map(|c| format!("必杀技：{}", c.skill_jp))
                 .unwrap_or_else(|| "必杀演出".into()),
-            DockBtn::Launch => "桌面自由弹射".into(),
+            DockBtn::Launch => "点按弹射 · 拖拽拉弓瞄准".into(),
             DockBtn::AutoRotate => if g.auto_rotate {
                 "自动轮播：开（每 30 秒换人）"
             } else {
@@ -638,10 +638,8 @@ impl Renderer {
 
     pub fn picker_layout(g: &PetEngine) -> PickerLayout {
         let (cols, rows, cell_w, cell_h, gap, top_h, side_w, pad_x, thumb_scale) =
-            if g.stage_w >= 1480.0 {
-                (10usize, 2usize, 64.0f32, 64.0f32, 6.0f32, 28.0f32, 24.0f32, 12.0f32, 1.25f32)
-            } else if g.stage_w >= 1080.0 {
-                (8, 2, 62.0, 62.0, 5.0, 28.0, 22.0, 12.0, 1.25)
+            if g.stage_w >= 1080.0 {
+                (8usize, 2usize, 62.0f32, 62.0f32, 5.0f32, 28.0f32, 22.0f32, 12.0f32, 1.25f32)
             } else if g.stage_w >= 460.0 {
                 (6, 2, 60.0, 60.0, 5.0, 26.0, 20.0, 10.0, 1.25)
             } else {
@@ -652,44 +650,44 @@ impl Renderer {
 
         let bar = Self::dock_bar_rect(g);
         let top_min = 56.0f32.min((g.stage_h - ph - 10.0).max(8.0));
-        let bottom_y = (g.stage_h - ph - 12.0).max(top_min);
+        let px = (bar.x + bar.w * 0.5 - pw * 0.5)
+            .clamp(10.0, (g.stage_w - pw - 10.0).max(10.0));
+        let pet_top = g.unit.y - 54.0;
 
-        // Anchor along the bottom edge so switching characters shows plenty of cards
-        // while leaving the center desktop and the pet unobstructed.
-        let rect = if bar.y + bar.h + 8.0 <= bottom_y {
-            let px = (bar.x + bar.w * 0.5 - pw * 0.5)
-                .clamp(10.0, (g.stage_w - pw - 10.0).max(10.0));
+        // Always stay snuggled right against the character: prefer directly below the dock,
+        // flip right above the character's head when near the bottom edge.
+        let rect = if bar.y + bar.h + 6.0 + ph <= g.stage_h - 8.0 {
             LogicalRect {
                 x: px,
-                y: bottom_y,
+                y: bar.y + bar.h + 6.0,
+                w: pw,
+                h: ph,
+            }
+        } else if pet_top - ph - 8.0 >= top_min {
+            LogicalRect {
+                x: px,
+                y: pet_top - ph - 8.0,
                 w: pw,
                 h: ph,
             }
         } else if bar.x + bar.w + 10.0 + pw <= g.stage_w - 10.0 {
             LogicalRect {
                 x: bar.x + bar.w + 10.0,
-                y: bottom_y,
+                y: (bar.y + bar.h - ph).clamp(top_min, (g.stage_h - ph - 8.0).max(top_min)),
                 w: pw,
                 h: ph,
             }
         } else if bar.x - 10.0 - pw >= 10.0 {
             LogicalRect {
                 x: bar.x - 10.0 - pw,
-                y: bottom_y,
+                y: (bar.y + bar.h - ph).clamp(top_min, (g.stage_h - ph - 8.0).max(top_min)),
                 w: pw,
                 h: ph,
             }
         } else {
-            let px = (bar.x + bar.w * 0.5 - pw * 0.5)
-                .clamp(10.0, (g.stage_w - pw - 10.0).max(10.0));
-            let py = if bar.y - ph - 6.0 >= 8.0 {
-                bar.y - ph - 6.0
-            } else {
-                (bar.y + bar.h + 6.0).min((g.stage_h - ph - 8.0).max(8.0))
-            };
             LogicalRect {
                 x: px,
-                y: py,
+                y: (pet_top - ph - 8.0).max(8.0),
                 w: pw,
                 h: ph,
             }

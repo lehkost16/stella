@@ -25,6 +25,6 @@ stella --render-preview preview.png
 - **Left-click**: Cheer (`kachidoki`) + cycle curated short Japanese lines (gives mid-air bounce boost while flying).
 - **Left-drag**: Pick up & place anywhere on the desktop (stays calmly where dropped before resuming 2D roaming).
 - **Double-click (or `Space`)**: Play smooth `special_land → special_pose` pixel cut-in (dialogue stays cleared).
-- **Right-click (or click name on dock)**: Open translucent 2-row bottom character drawer (element/★ filter, scroll pages, type to search, right-click card to favorite, `★抽` random).
-- **Right-drag**: Pull slingshot arrow & launch pinball-bouncing across your desktop.
-- **Hover dock**: `< • 角色名 > | ⚡必杀 · ↗弹射 · ↻自动轮播(30s) · ×退出`.
+- **Right-click (or click name on dock)**: Open translucent 2-row character drawer right beside the character (element/★ filter, scroll pages, type to search, right-click card to favorite, `★抽` random).
+- **Slingshot Launch**: Press & drag on the dock's `↗` button (laptop touchpad friendly) or right-drag on the character (mouse) to aim & launch; quick-click `↗` for instant random bounce.
+- **Hover dock**: `< • 角色名 > | ⚡必杀 · ↗弹射/拉弓 · ↻自动轮播(30s) · ×退出`.

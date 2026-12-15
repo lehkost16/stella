@@ -220,6 +220,7 @@ struct App {
     pressing_left_unit: bool,
     dragging_move: bool,
     pressing_right_unit: bool,
+    pressing_launch_btn: bool,
     dragging_aim: bool,
     last_click_time: Instant,
 }
@@ -473,9 +474,10 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                if self.pressing_right_unit {
+                if self.pressing_right_unit || self.pressing_launch_btn {
+                    let thresh = if self.pressing_launch_btn { 8.0 } else { 10.0 };
                     if !self.dragging_aim
-                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 10.0
+                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > thresh
                     {
                         self.dragging_aim = true;
                         self.ui.picker_open = false;
@@ -533,6 +535,19 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if state == ElementState::Released && button == MouseButton::Left {
+                    if self.pressing_launch_btn {
+                        self.pressing_launch_btn = false;
+                        if self.dragging_aim {
+                            self.dragging_aim = false;
+                            self.engine.release_drag_aim(&self.assets);
+                        } else {
+                            self.engine.launch_random_pinball(&self.assets);
+                        }
+                        if let Some(win) = &self.window {
+                            win.request_redraw();
+                        }
+                        return;
+                    }
                     if self.pressing_left_unit {
                         self.pressing_left_unit = false;
                         if self.dragging_move {
@@ -684,7 +699,9 @@ impl ApplicationHandler for App {
                         }
                         DockBtn::Launch => {
                             self.ui.picker_open = false;
-                            self.engine.launch_random_pinball(&self.assets);
+                            self.pressing_launch_btn = true;
+                            self.press_pos = (px, py);
+                            self.dragging_aim = false;
                         }
                         DockBtn::AutoRotate => {
                             self.engine.toggle_auto_rotate();
@@ -882,6 +899,7 @@ fn main() {
         pressing_left_unit: false,
         dragging_move: false,
         pressing_right_unit: false,
+        pressing_launch_btn: false,
         dragging_aim: false,
         last_click_time: Instant::now() - Duration::from_secs(5),
     };

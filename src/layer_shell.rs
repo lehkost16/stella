@@ -112,6 +112,7 @@ mod imp {
         pressing_left_unit: bool,
         dragging_move: bool,
         pressing_right_unit: bool,
+        pressing_launch_btn: bool,
         dragging_aim: bool,
         last_click_time: Instant,
     }
@@ -170,7 +171,8 @@ mod imp {
         fn update_input_region(&mut self) {
             // While dragging (left-drag move or right-drag slingshot), accept pointer motion
             // across the full screen so dragging never breaks; otherwise keep tight click-through.
-            let key: Vec<(i32, i32, i32, i32)> = if self.pressing_left_unit || self.pressing_right_unit {
+            let key: Vec<(i32, i32, i32, i32)> =
+                if self.pressing_left_unit || self.pressing_right_unit || self.pressing_launch_btn {
                 vec![(0, 0, self.width as i32, self.height as i32)]
             } else {
                 self.renderer
@@ -492,7 +494,9 @@ mod imp {
                     }
                     DockBtn::Launch => {
                         self.ui.picker_open = false;
-                        self.engine.launch_random_pinball(&self.assets);
+                        self.pressing_launch_btn = true;
+                        self.press_pos = (px, py);
+                        self.dragging_aim = false;
                     }
                     DockBtn::AutoRotate => {
                         self.engine.toggle_auto_rotate();
@@ -521,6 +525,16 @@ mod imp {
                     self.engine.release_drag_aim(&self.assets);
                 } else {
                     self.ui.picker_open = !self.ui.picker_open;
+                }
+                return;
+            }
+            if button == BTN_LEFT && self.pressing_launch_btn {
+                self.pressing_launch_btn = false;
+                if self.dragging_aim {
+                    self.dragging_aim = false;
+                    self.engine.release_drag_aim(&self.assets);
+                } else {
+                    self.engine.launch_random_pinball(&self.assets);
                 }
                 return;
             }
@@ -579,9 +593,10 @@ mod imp {
                 }
             }
 
-            if self.pressing_right_unit {
+            if self.pressing_right_unit || self.pressing_launch_btn {
+                let thresh = if self.pressing_launch_btn { 8.0 } else { 10.0 };
                 if !self.dragging_aim
-                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 10.0
+                    && (px - self.press_pos.0).hypot(py - self.press_pos.1) > thresh
                 {
                     self.dragging_aim = true;
                     self.ui.picker_open = false;
@@ -1042,6 +1057,7 @@ mod imp {
             pressing_left_unit: false,
             dragging_move: false,
             pressing_right_unit: false,
+            pressing_launch_btn: false,
             dragging_aim: false,
             last_click_time: Instant::now() - Duration::from_secs(5),
         };
