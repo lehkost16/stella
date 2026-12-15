@@ -4,6 +4,38 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveMode {
+    Edge,
+    Free,
+    Pinball,
+}
+
+impl Default for MoveMode {
+    fn default() -> Self {
+        Self::Edge
+    }
+}
+
+impl MoveMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Edge => Self::Free,
+            Self::Free => Self::Pinball,
+            Self::Pinball => Self::Edge,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Edge => Self::Pinball,
+            Self::Free => Self::Edge,
+            Self::Pinball => Self::Free,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PetPhase {
     Idle,
@@ -151,6 +183,8 @@ struct SavedState {
     #[serde(default = "default_true")]
     auto_skill: bool,
     #[serde(default)]
+    move_mode: MoveMode,
+    #[serde(default)]
     favs: Vec<String>,
 }
 
@@ -158,6 +192,7 @@ pub struct PetEngine {
     pub stage_w: f32,
     pub stage_h: f32,
     pub auto_roam: bool,
+    pub move_mode: MoveMode,
     pub auto_rotate: bool,
     pub auto_skill: bool,
     pub rotate_timer: f32,
@@ -189,6 +224,7 @@ impl PetEngine {
             stage_w: stage_w.max(280.0),
             stage_h: stage_h.max(260.0),
             auto_roam: true,
+            move_mode: MoveMode::Edge,
             auto_rotate: false,
             auto_skill: true,
             rotate_timer: AUTO_ROTATE_INTERVAL,
@@ -273,7 +309,70 @@ impl PetEngine {
     }
 
     fn idle_rest_secs(&mut self) -> f32 {
-        self.randf(5.5, 12.0)
+        match self.move_mode {
+            MoveMode::Edge => self.randf(8.5, 16.0),
+            MoveMode::Free => self.randf(5.5, 12.0),
+            MoveMode::Pinball => self.randf(2.2, 4.6),
+        }
+    }
+
+    /// Snap the character cleanly onto the nearest desktop edge (bottom, left, or right).
+    fn snap_to_nearest_edge(&mut self) {
+        let fl_y = self.floor_y();
+        let top_y = self.top_roam_y();
+        let left_x = 48.0f32;
+        let right_x = (self.stage_w - 48.0).max(left_x);
+        let d_bottom = (fl_y - self.unit.y).abs();
+        let d_left = (self.unit.x - left_x).abs();
+        let d_right = (right_x - self.unit.x).abs();
+        if d_left < d_bottom && d_left <= d_right && d_left <= 140.0 {
+            self.unit.x = left_x;
+            self.unit.y = self.unit.y.clamp(top_y, fl_y);
+            self.unit.facing_left = false;
+        } else if d_right < d_bottom && d_right < d_left && d_right <= 140.0 {
+            self.unit.x = right_x;
+            self.unit.y = self.unit.y.clamp(top_y, fl_y);
+            self.unit.facing_left = true;
+        } else {
+            self.unit.y = fl_y;
+            self.unit.x = self.unit.x.clamp(56.0, (self.stage_w - 56.0).max(56.0));
+        }
+    }
+
+    pub fn set_move_mode(&mut self, mode: MoveMode) {
+        self.move_mode = mode;
+        match mode {
+            MoveMode::Edge => {
+                if matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll) {
+                    self.snap_to_nearest_edge();
+                    self.unit.phase = PetPhase::Idle;
+                    self.unit.phase_t = 0.0;
+                    self.unit.squash_t = 0.6;
+                    self.unit.ai_timer = self.randf(5.0, 9.0);
+                }
+            }
+            MoveMode::Free => {
+                if self.unit.phase == PetPhase::Idle {
+                    self.unit.ai_timer = self.unit.ai_timer.min(1.6);
+                }
+            }
+            MoveMode::Pinball => {
+                if matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll | PetPhase::Nap) {
+                    self.unit.phase = PetPhase::Idle;
+                    self.unit.phase_t = 0.0;
+                    self.unit.ai_timer = 0.45;
+                }
+            }
+        }
+    }
+
+    pub fn cycle_move_mode(&mut self, forward: bool) {
+        let next = if forward {
+            self.move_mode.next()
+        } else {
+            self.move_mode.prev()
+        };
+        self.set_move_mode(next);
     }
 
     fn spawn_fx(
@@ -558,7 +657,10 @@ impl PetEngine {
         self.unit.vx = 0.0;
         self.unit.vy = 0.0;
         self.unit.squash_t = 0.75;
-        // Rest calmly where the user placed the pet before resuming 2D roaming.
+        if self.move_mode == MoveMode::Edge {
+            self.snap_to_nearest_edge();
+        }
+        // Rest calmly where the user placed the pet before resuming movement.
         self.unit.ai_timer = self.randf(9.0, 14.0);
     }
 
@@ -1514,45 +1616,131 @@ impl PetEngine {
         let top_y = self.top_roam_y();
         if ph == PetPhase::Idle && self.unit.ai_timer <= 0.0 {
             let roll = self.rand_u32() % 20;
-            if roll == 0 {
-                self.launch_random_pinball(assets);
-            } else if roll <= 4 {
-                // Cozy VPet nap with gentle breathing and floating pixel Z's.
-                self.unit.phase = PetPhase::Nap;
-                self.unit.phase_t = 0.0;
-                self.unit.ai_timer = self.randf(5.0, 8.5);
-                self.speech.t = 0.0;
-                self.speech.text.clear();
-            } else if roll <= 7 {
-                // Joyful in-place rhythmic mini-hops + floating musical notes.
-                self.unit.phase = PetPhase::HappyHop;
-                self.unit.phase_t = 0.0;
-                self.unit.ai_timer = self.randf(1.8, 2.5);
-            } else if roll <= 10 {
-                // Curious left-right glance with a pixel '?' emote.
-                self.unit.phase = PetPhase::LookAround;
-                self.unit.phase_t = 0.0;
-                self.unit.ai_timer = self.randf(2.0, 2.8);
-                self.spawn_emote(assets, FxKind::Question, 54.0);
-            } else {
-                // Calm 2D roaming across the desktop (up/down/left/right/diagonal).
-                let margin_x = 42.0f32.min(self.stage_w * 0.25);
-                let tx = self.randf(margin_x, (self.stage_w - margin_x).max(margin_x + 1.0));
-                let ty = self.randf(top_y, fl_y.max(top_y + 1.0));
-                let dx = tx - self.unit.x;
-                let dy = ty - self.unit.y;
-                let dist = dx.hypot(dy).max(1.0);
-                let spd = self.randf(64.0, 92.0);
-                let dur = (dist / spd).clamp(1.2, 3.0);
-                let vx = (dx / dist) * spd;
-                let vy = (dy / dist) * spd;
-                self.unit.phase = PetPhase::Stroll;
-                self.unit.phase_t = 0.0;
-                self.unit.ai_timer = dur;
-                self.unit.stroll_vx = vx;
-                self.unit.stroll_vy = vy;
-                if vx.abs() > 6.0 {
-                    self.unit.facing_left = vx < 0.0;
+            match self.move_mode {
+                MoveMode::Pinball => {
+                    if roll < 15 {
+                        self.launch_random_pinball(assets);
+                    } else if roll < 18 {
+                        self.unit.phase = PetPhase::HappyHop;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(1.5, 2.2);
+                    } else {
+                        let margin_x = 56.0f32.min(self.stage_w * 0.25);
+                        let tx = self.randf(margin_x, (self.stage_w - margin_x).max(margin_x + 1.0));
+                        let dx = tx - self.unit.x;
+                        let spd = self.randf(76.0, 102.0);
+                        let dur = (dx.abs() / spd).clamp(0.8, 2.0);
+                        self.unit.phase = PetPhase::Stroll;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = dur;
+                        self.unit.stroll_vx = if dx >= 0.0 { spd } else { -spd };
+                        self.unit.stroll_vy = 0.0;
+                        self.unit.facing_left = dx < 0.0;
+                    }
+                }
+                MoveMode::Edge => {
+                    // Stay strictly docked along the bottom, left, or right screen edge without blocking center content.
+                    self.snap_to_nearest_edge();
+                    if roll <= 5 {
+                        self.unit.phase = PetPhase::Nap;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(5.5, 9.0);
+                        self.speech.t = 0.0;
+                        self.speech.text.clear();
+                    } else if roll <= 8 {
+                        self.unit.phase = PetPhase::HappyHop;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(1.8, 2.4);
+                    } else if roll <= 11 {
+                        self.unit.phase = PetPhase::LookAround;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(2.0, 2.8);
+                        self.spawn_emote(assets, FxKind::Question, 54.0);
+                    } else {
+                        let on_side = (fl_y - self.unit.y) > 16.0
+                            && (self.unit.x <= 60.0 || self.unit.x >= self.stage_w - 60.0);
+                        let spd = self.randf(58.0, 82.0);
+                        if on_side {
+                            let step = self.randf(-220.0, 220.0);
+                            let ty = (self.unit.y + step).clamp(top_y, fl_y);
+                            let dy = ty - self.unit.y;
+                            if dy.abs() < 24.0 {
+                                self.unit.ai_timer = self.idle_rest_secs();
+                            } else {
+                                self.unit.phase = PetPhase::Stroll;
+                                self.unit.phase_t = 0.0;
+                                self.unit.ai_timer = (dy.abs() / spd).clamp(0.8, 2.6);
+                                self.unit.stroll_vx = 0.0;
+                                self.unit.stroll_vy = if dy >= 0.0 { spd } else { -spd };
+                                self.unit.facing_left = self.unit.x >= self.stage_w * 0.5;
+                            }
+                        } else {
+                            let margin_x = 56.0f32.min(self.stage_w * 0.25);
+                            let dir = if self.unit.x < margin_x + 120.0 {
+                                1.0
+                            } else if self.unit.x > self.stage_w - margin_x - 120.0 {
+                                -1.0
+                            } else if self.rand_u32() % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let dist = self.randf(110.0, 280.0);
+                            let tx = (self.unit.x + dir * dist)
+                                .clamp(margin_x, (self.stage_w - margin_x).max(margin_x + 1.0));
+                            let dx = tx - self.unit.x;
+                            self.unit.y = fl_y;
+                            self.unit.phase = PetPhase::Stroll;
+                            self.unit.phase_t = 0.0;
+                            self.unit.ai_timer = (dx.abs() / spd).clamp(0.9, 2.8);
+                            self.unit.stroll_vx = if dx >= 0.0 { spd } else { -spd };
+                            self.unit.stroll_vy = 0.0;
+                            self.unit.facing_left = dx < 0.0;
+                        }
+                    }
+                }
+                MoveMode::Free => {
+                    if roll == 0 {
+                        self.launch_random_pinball(assets);
+                    } else if roll <= 4 {
+                        // Cozy VPet nap with gentle breathing and floating pixel Z's.
+                        self.unit.phase = PetPhase::Nap;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(5.0, 8.5);
+                        self.speech.t = 0.0;
+                        self.speech.text.clear();
+                    } else if roll <= 7 {
+                        // Joyful in-place rhythmic mini-hops + floating musical notes.
+                        self.unit.phase = PetPhase::HappyHop;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(1.8, 2.5);
+                    } else if roll <= 10 {
+                        // Curious left-right glance with a pixel '?' emote.
+                        self.unit.phase = PetPhase::LookAround;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = self.randf(2.0, 2.8);
+                        self.spawn_emote(assets, FxKind::Question, 54.0);
+                    } else {
+                        // Calm 2D roaming across the desktop (up/down/left/right/diagonal).
+                        let margin_x = 42.0f32.min(self.stage_w * 0.25);
+                        let tx = self.randf(margin_x, (self.stage_w - margin_x).max(margin_x + 1.0));
+                        let ty = self.randf(top_y, fl_y.max(top_y + 1.0));
+                        let dx = tx - self.unit.x;
+                        let dy = ty - self.unit.y;
+                        let dist = dx.hypot(dy).max(1.0);
+                        let spd = self.randf(64.0, 92.0);
+                        let dur = (dist / spd).clamp(1.2, 3.0);
+                        let vx = (dx / dist) * spd;
+                        let vy = (dy / dist) * spd;
+                        self.unit.phase = PetPhase::Stroll;
+                        self.unit.phase_t = 0.0;
+                        self.unit.ai_timer = dur;
+                        self.unit.stroll_vx = vx;
+                        self.unit.stroll_vy = vy;
+                        if vx.abs() > 6.0 {
+                            self.unit.facing_left = vx < 0.0;
+                        }
+                    }
                 }
             }
             visual_changed = true;
@@ -1560,12 +1748,14 @@ impl PetEngine {
             let u = &mut self.unit;
             u.x += u.stroll_vx * dt;
             u.y += u.stroll_vy * dt;
-            if u.x < 56.0 {
-                u.x = 56.0;
+            let min_x = if self.move_mode == MoveMode::Edge { 48.0 } else { 56.0 };
+            let max_x = (self.stage_w - min_x).max(min_x);
+            if u.x < min_x {
+                u.x = min_x;
                 u.stroll_vx = u.stroll_vx.abs();
                 u.facing_left = false;
-            } else if u.x > self.stage_w - 56.0 {
-                u.x = self.stage_w - 56.0;
+            } else if u.x > max_x {
+                u.x = max_x;
                 u.stroll_vx = -u.stroll_vx.abs();
                 u.facing_left = true;
             }
@@ -1646,6 +1836,7 @@ impl PetEngine {
                 .unwrap_or_default(),
             auto_rotate: self.auto_rotate,
             auto_skill: self.auto_skill,
+            move_mode: self.move_mode,
             favs: self
                 .favs
                 .iter()
@@ -1680,6 +1871,7 @@ impl PetEngine {
         }
         self.auto_rotate = st.auto_rotate;
         self.auto_skill = st.auto_skill;
+        self.move_mode = st.move_mode;
         self.rotate_timer = AUTO_ROTATE_INTERVAL;
         self.favs.fill(false);
         for dev in &st.favs {
@@ -1744,8 +1936,9 @@ mod tests {
         assert!(saw_pose);
         assert_eq!(g.unit.phase, PetPhase::Idle);
 
-        // Direct left-drag placement: pet stays right where dropped without falling to floor
+        // Direct left-drag placement: in Free mode pet stays right where dropped; in Edge mode snaps to nearest edge
         g.auto_roam = false;
+        g.set_move_mode(MoveMode::Free);
         let (orig_x, orig_y) = (g.unit.x, g.unit.y);
         g.begin_drag_move(orig_x, orig_y);
         assert_eq!(g.unit.phase, PetPhase::DragMove);
@@ -1756,6 +1949,36 @@ mod tests {
             g.step(&assets, 0.02, false);
         }
         assert!((g.unit.x - 420.0).abs() < 1.0 && (g.unit.y - 210.0).abs() < 1.0);
+
+        // Edge mode: snaps to bottom/side edge and patrols strictly along that edge without leaving it
+        g.set_move_mode(MoveMode::Edge);
+        assert!((g.unit.y - g.floor_y()).abs() < 1.0);
+        g.auto_roam = true;
+        for _ in 0..300 {
+            if g.unit.phase == PetPhase::Idle {
+                g.unit.ai_timer = 0.0;
+            }
+            g.step(&assets, 0.04, false);
+            assert_ne!(g.unit.phase, PetPhase::PinballBounce);
+            assert!((g.unit.y - g.floor_y()).abs() < 1.0);
+        }
+
+        // Pinball mode: autonomously launches pinball arcs
+        g.set_move_mode(MoveMode::Pinball);
+        let mut saw_auto_pinball = false;
+        for _ in 0..200 {
+            if g.unit.phase == PetPhase::Idle {
+                g.unit.ai_timer = 0.0;
+            }
+            g.step(&assets, 0.04, false);
+            if g.unit.phase == PetPhase::PinballBounce {
+                saw_auto_pinball = true;
+                break;
+            }
+        }
+        assert!(saw_auto_pinball);
+        g.set_move_mode(MoveMode::Free);
+        g.auto_roam = false;
 
         // Pinball edge bounce & apex auto-skill trigger
         g.unit.x = 40.0;
@@ -1891,6 +2114,7 @@ mod tests {
 
         // State JSON roundtrip
         g.set_char(&assets, fox);
+        g.set_move_mode(MoveMode::Pinball);
         g.toggle_favorite(fox);
         let tmp = std::env::temp_dir().join("stella_solo_state.json");
         assert!(g.save_state(&assets, &tmp));
@@ -1900,6 +2124,7 @@ mod tests {
         assert_eq!(g2.speech.text, assets.chars[fox].curated_lines[0]);
         assert!(g2.auto_rotate);
         assert!(!g2.auto_skill);
+        assert_eq!(g2.move_mode, MoveMode::Pinball);
         assert!(g2.favs[fox]);
         let _ = fs::remove_file(&tmp);
     }

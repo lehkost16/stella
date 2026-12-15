@@ -226,11 +226,22 @@ impl InputController {
         }
 
         if btn == PointerBtn::Right {
-            if Renderer::hit_dock(engine, ui, px, py) == Some(DockBtn::Skill) {
-                engine.toggle_auto_skill();
-                engine.save_state(assets, state_path);
-                out.handled = true;
-                return out;
+            if let Some(hbtn) = Renderer::hit_dock(engine, ui, px, py) {
+                match hbtn {
+                    DockBtn::Skill => {
+                        engine.toggle_auto_skill();
+                        engine.save_state(assets, state_path);
+                        out.handled = true;
+                        return out;
+                    }
+                    DockBtn::MoveMode => {
+                        engine.cycle_move_mode(false);
+                        engine.save_state(assets, state_path);
+                        out.handled = true;
+                        return out;
+                    }
+                    _ => {}
+                }
             }
             if engine.hit_unit(px, py) {
                 ui.picker_open = false;
@@ -269,6 +280,10 @@ impl InputController {
                     self.pressing_launch_btn = true;
                     self.press_pos = (px, py);
                     self.dragging_aim = false;
+                }
+                DockBtn::MoveMode => {
+                    engine.cycle_move_mode(true);
+                    engine.save_state(assets, state_path);
                 }
                 DockBtn::AutoRotate => {
                     engine.toggle_auto_rotate();
@@ -344,7 +359,6 @@ impl InputController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn double_click_cancels_pending_dialogue_and_right_drag_aims() {
@@ -355,7 +369,7 @@ mod tests {
         engine.speech.text.clear();
         let mut ui = UiState::new();
         let mut ctrl = InputController::new();
-        let state = PathBuf::from("/tmp/stella_input_test.json");
+        let state = std::env::temp_dir().join("stella_input_test.json");
         let (ux, uy) = (engine.unit.x, engine.unit.y - 18.0);
 
         // Double-click: first click queues pending poke; second click cancels it & plays special.

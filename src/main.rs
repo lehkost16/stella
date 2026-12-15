@@ -178,7 +178,7 @@ fn render_preview_png(assets: &mut AssetStore, out_path: &Path) -> Result<(), St
             UiState {
                 hovered: true,
                 dock_alpha: 1.0,
-                hovered_dock: Some(DockBtn::Skill),
+                hovered_dock: Some(DockBtn::MoveMode),
                 ..UiState::new()
             }
         } else {
@@ -636,6 +636,10 @@ impl ApplicationHandler for App {
                     }
                     Key::Character(ref s) => match s.to_lowercase().as_str() {
                         "f" => self.engine.launch_random_pinball(&self.assets),
+                        "m" => {
+                            self.engine.cycle_move_mode(true);
+                            self.save_now();
+                        }
                         "a" => {
                             self.engine.toggle_auto_rotate();
                             self.save_now();

@@ -1,5 +1,5 @@
 use crate::assets::{AssetStore, Element, Frame, SkillShape, THUMB_CELL, THUMB_COLS};
-use crate::pet::{FxKind, Particle, PetEngine, PetPhase, SkillRing, SPRITE_SCALE};
+use crate::pet::{FxKind, MoveMode, Particle, PetEngine, PetPhase, SkillRing, SPRITE_SCALE};
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
     Wrap,
@@ -10,7 +10,7 @@ use tiny_skia::{
     PixmapPaint, Rect, Stroke, Transform,
 };
 
-pub const DOCK_W: f32 = 226.0;
+pub const DOCK_W: f32 = 249.0;
 pub const DOCK_H: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -33,11 +33,12 @@ pub enum DockBtn {
     Next = 2,
     Skill = 3,
     Launch = 4,
-    AutoRotate = 5,
-    Quit = 6,
+    MoveMode = 5,
+    AutoRotate = 6,
+    Quit = 7,
 }
 
-pub const DOCK_BTN_COUNT: usize = 7;
+pub const DOCK_BTN_COUNT: usize = 8;
 
 pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
     DockBtn::Prev,
@@ -45,6 +46,7 @@ pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
     DockBtn::Next,
     DockBtn::Skill,
     DockBtn::Launch,
+    DockBtn::MoveMode,
     DockBtn::AutoRotate,
     DockBtn::Quit,
 ];
@@ -1214,7 +1216,7 @@ impl Renderer {
 
     pub fn dock_btn_rects(g: &PetEngine) -> [LogicalRect; DOCK_BTN_COUNT] {
         let bar = Self::dock_bar_rect(g);
-        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0];
+        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0, 22.0];
         let mut out = [LogicalRect {
             x: 0.0,
             y: 0.0,
@@ -1264,6 +1266,12 @@ impl Renderer {
             }
             .into(),
             DockBtn::Launch => "点按弹射 · 拖拽拉弓".into(),
+            DockBtn::MoveMode => match g.move_mode {
+                MoveMode::Edge => "模式：贴边（点击切自由）",
+                MoveMode::Free => "模式：自由（点击切弹射）",
+                MoveMode::Pinball => "模式：弹射（点击切贴边）",
+            }
+            .into(),
             DockBtn::AutoRotate => if g.auto_rotate {
                 "自动轮播：开（每 5 分钟换人）"
             } else {
@@ -2296,6 +2304,60 @@ impl Renderer {
                             pm.fill_path(&d, &paint_solid(with_alpha(th.accent, al)), FillRule::Winding, xf, None);
                         }
                     }
+                    DockBtn::MoveMode => match g.move_mode {
+                        MoveMode::Edge => {
+                            let col = if dark_theme {
+                                Color::from_rgba8(88, 212, 152, 255)
+                            } else {
+                                Color::from_rgba8(38, 162, 104, 255)
+                            };
+                            let mut pb = PathBuilder::new();
+                            pb.move_to(cx - 4.6, cy + 3.6);
+                            pb.line_to(cx + 4.6, cy + 3.6);
+                            if let Some(p) = pb.finish() {
+                                pm.stroke_path(&p, &paint_solid(with_alpha(col, al)), &icon_stroke, xf, None);
+                            }
+                            if let Some(dot) = ellipse_path(cx, cy - 0.6, 2.4, 2.4) {
+                                pm.fill_path(&dot, &paint_solid(with_alpha(col, al)), FillRule::Winding, xf, None);
+                            }
+                        }
+                        MoveMode::Free => {
+                            let col = th.accent;
+                            let mut pb = PathBuilder::new();
+                            pb.move_to(cx, cy - 4.2);
+                            pb.line_to(cx, cy + 4.2);
+                            pb.move_to(cx - 4.2, cy);
+                            pb.line_to(cx + 4.2, cy);
+                            if let Some(p) = pb.finish() {
+                                pm.stroke_path(&p, &paint_solid(with_alpha(col, al)), &icon_stroke, xf, None);
+                            }
+                            if let Some(dot) = ellipse_path(cx, cy, 1.7, 1.7) {
+                                pm.fill_path(&dot, &paint_solid(with_alpha(col, al)), FillRule::Winding, xf, None);
+                            }
+                        }
+                        MoveMode::Pinball => {
+                            let col = ec;
+                            if !is_hov {
+                                fill_rrect(
+                                    pm,
+                                    r,
+                                    5.0,
+                                    with_alpha(col, if dark_theme { 0.16 } else { 0.13 } * al),
+                                    xf,
+                                );
+                            }
+                            let mut pb = PathBuilder::new();
+                            pb.move_to(cx - 4.4, cy - 2.4);
+                            pb.line_to(cx - 0.6, cy + 3.6);
+                            pb.line_to(cx + 4.0, cy - 3.2);
+                            if let Some(p) = pb.finish() {
+                                pm.stroke_path(&p, &paint_solid(with_alpha(col, al)), &icon_stroke, xf, None);
+                            }
+                            if let Some(dot) = ellipse_path(cx + 4.0, cy - 3.2, 1.8, 1.8) {
+                                pm.fill_path(&dot, &paint_solid(with_alpha(col, al)), FillRule::Winding, xf, None);
+                            }
+                        }
+                    },
                     DockBtn::AutoRotate => {
                         let on_col = if dark_theme {
                             Color::from_rgba8(88, 212, 152, 255)
