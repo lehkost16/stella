@@ -86,24 +86,15 @@ pub struct SpeechBubble {
     pub max_t: f32,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Default)]
-pub struct SkillRibbon {
-    pub text: String,
-    pub elem: Option<Element>,
-    pub t: f32,
-}
-
 pub const SPRITE_SCALE: f32 = 3.0;
 pub const AUTO_ROTATE_INTERVAL: f32 = 30.0;
 
 #[derive(Serialize, Deserialize)]
 struct SavedState {
     char_dev: String,
-    auto_roam: bool,
     #[serde(default)]
     auto_rotate: bool,
-    fullscreen_mode: bool,
+    #[serde(default)]
     favs: Vec<String>,
 }
 
@@ -120,7 +111,6 @@ pub struct PetEngine {
     pub unit: PetUnit,
     pub particles: Vec<Particle>,
     pub speech: SpeechBubble,
-    pub ribbon: SkillRibbon,
     pub favs: Vec<bool>,
 
     pub drag_active: bool,
@@ -147,7 +137,6 @@ impl PetEngine {
             unit: PetUnit::default(),
             particles: Vec::new(),
             speech: SpeechBubble::default(),
-            ribbon: SkillRibbon::default(),
             favs: vec![false; assets.chars.len()],
             drag_active: false,
             drag_origin: (0.0, 0.0),
@@ -257,10 +246,8 @@ impl PetEngine {
     }
 
     pub fn speak_line(&mut self, assets: &AssetStore, first_only: bool) {
-        // Never overlap dialogue with an active skill animation or skill ribbon.
-        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose)
-            || self.ribbon.t > 0.0
-        {
+        // Never overlap dialogue with an active special cut-in.
+        if matches!(self.unit.phase, PetPhase::SpecialLand | PetPhase::SpecialPose) {
             return;
         }
         let Some(m) = assets.chars.get(self.unit.char_idx) else {
@@ -436,18 +423,10 @@ impl PetEngine {
         self.unit.y = self.unit.y.clamp(152.0, fl);
         let (ux, uy) = (self.unit.x, self.unit.y);
 
-        // Clear any active dialogue bubble so skill演出 and dialogue never stack together.
+        // Clear any active dialogue bubble so special animations stay clean without text.
         self.speech.t = 0.0;
         self.speech.text.clear();
 
-        // Skill name banner temporarily disabled; uncomment to re-enable.
-        /*
-        self.ribbon = SkillRibbon {
-            text: format!("[{}] ★ {}", m.elem.name_jp(), m.skill_jp),
-            elem: Some(m.elem),
-            t: 2.8,
-        };
-        */
         self.spawn_fx(ux, uy - 36.0, 10, FxKind::Spark, m.elem.color(), 1.2);
         self.spawn_fx(
             ux,
@@ -542,7 +521,6 @@ impl PetEngine {
     pub fn needs_fast_tick(&self) -> bool {
         !self.particles.is_empty()
             || self.drag_active
-            || self.ribbon.t > 0.0
             || self.unit.phase != PetPhase::Idle
             || self.unit.squash_t > 0.0
     }
@@ -570,11 +548,6 @@ impl PetEngine {
                 visual_changed = true;
             }
         }
-        if self.ribbon.t > 0.0 {
-            self.ribbon.t = (self.ribbon.t - dt).max(0.0);
-            visual_changed = true;
-        }
-
         if self.auto_roam {
             self.idle_chatter_t -= wall_dt;
             if self.idle_chatter_t <= 0.0 {
@@ -593,7 +566,6 @@ impl PetEngine {
             if self.rotate_timer <= 0.0
                 && !hold_for_hover
                 && matches!(self.unit.phase, PetPhase::Idle | PetPhase::Stroll)
-                && self.ribbon.t <= 0.0
             {
                 self.rotate_timer = AUTO_ROTATE_INTERVAL;
                 let mut list = assets.filter(self.rotate_filter, &self.favs, "");
@@ -856,9 +828,7 @@ impl PetEngine {
                 .get(self.unit.char_idx)
                 .map(|m| m.devname.clone())
                 .unwrap_or_default(),
-            auto_roam: self.auto_roam,
             auto_rotate: self.auto_rotate,
-            fullscreen_mode: self.fullscreen_mode,
             favs: self
                 .favs
                 .iter()
@@ -891,10 +861,8 @@ impl PetEngine {
             // Refresh startup greeting so it matches the restored character, not default Clarisse.
             self.speak_line(assets, true);
         }
-        self.auto_roam = st.auto_roam;
         self.auto_rotate = st.auto_rotate;
         self.rotate_timer = AUTO_ROTATE_INTERVAL;
-        self.fullscreen_mode = st.fullscreen_mode;
         self.favs.fill(false);
         for dev in &st.favs {
             if let Some(idx) = assets.find_by_dev(dev) {
@@ -941,12 +909,10 @@ mod tests {
             .iter()
             .all(|f| f.hold_ticks <= 6));
 
-        // Special performance: clears dialogue; skill name banner is currently commented out.
+        // Special performance: clears dialogue cleanly.
         assert!(g.play_special(&assets));
         assert_eq!(g.unit.phase, PetPhase::SpecialLand);
         assert!(g.speech.text.is_empty() && g.speech.t == 0.0);
-        // assert!(g.ribbon.t > 0.0);
-        assert_eq!(g.ribbon.t, 0.0);
         let mut saw_pose = false;
         for _ in 0..400 {
             if g.unit.phase == PetPhase::Idle {
@@ -1003,7 +969,6 @@ mod tests {
         g.toggle_auto_rotate();
         assert!(g.auto_rotate);
         g.unit.phase = PetPhase::Idle;
-        g.ribbon.t = 0.0;
         g.rotate_timer = 0.05;
         assert!(g.step(&assets, 0.1, false));
         assert_ne!(g.unit.char_idx, fox);

@@ -37,18 +37,6 @@ impl Element {
             Self::Dark => Color::from_rgba8(176, 114, 240, 255),
         }
     }
-
-    #[allow(dead_code)]
-    pub fn name_jp(self) -> &'static str {
-        match self {
-            Self::Fire => "火",
-            Self::Water => "水",
-            Self::Thunder => "雷",
-            Self::Wind => "風",
-            Self::Light => "光",
-            Self::Dark => "闇",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +44,6 @@ pub enum SeqKind {
     Loop,
     Once,
     Pass,
-    Stop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +109,7 @@ impl Sequence {
         if self.kind == SeqKind::Loop {
             t %= self.total_ticks;
         } else if t >= self.total_ticks {
-            return (self.frames.last(), self.kind != SeqKind::Stop);
+            return (self.frames.last(), true);
         }
         let mut acc = 0;
         for f in &self.frames {
@@ -141,7 +128,6 @@ pub struct CharMeta {
     pub name_jp: String,
     pub title_jp: String,
     pub elem: Element,
-    pub skill_jp: String,
     pub has_special: bool,
     pub curated_lines: Vec<String>,
 }
@@ -342,7 +328,6 @@ impl AssetStore {
                 name_jp: cols[2].to_string(),
                 title_jp: cols[3].to_string(),
                 elem: Element::from_i32(cols[4].parse().unwrap_or(0)),
-                skill_jp: cols[5].to_string(),
                 has_special: cols[6] != "0",
                 curated_lines,
             });
@@ -403,7 +388,6 @@ impl AssetStore {
                     sp.seqs[ci].kind = match tok[2] {
                         "once" => SeqKind::Once,
                         "pass" => SeqKind::Pass,
-                        "stop" => SeqKind::Stop,
                         _ => SeqKind::Loop,
                     };
                 }
@@ -456,8 +440,7 @@ impl AssetStore {
             if !q.is_empty() {
                 let hit = c.name_jp.to_lowercase().contains(&q)
                     || c.devname.to_lowercase().contains(&q)
-                    || c.title_jp.to_lowercase().contains(&q)
-                    || c.skill_jp.to_lowercase().contains(&q);
+                    || c.title_jp.to_lowercase().contains(&q);
                 if !hit {
                     continue;
                 }

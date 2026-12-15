@@ -1,5 +1,6 @@
 mod assets;
 mod gpu;
+mod input;
 mod layer_shell;
 mod pet;
 mod render;
@@ -8,6 +9,7 @@ mod wayland_region;
 
 use assets::AssetStore;
 use gpu::GpuPresenter;
+use input::{InputController, PointerBtn};
 use pet::{PetEngine, PetPhase};
 use render::{DockBtn, Renderer, UiState};
 use theme::SystemThemeWatcher;
@@ -216,13 +218,7 @@ struct App {
 
     last_tick: Instant,
     cursor_pos: (f32, f32),
-    press_pos: (f32, f32),
-    pressing_left_unit: bool,
-    dragging_move: bool,
-    pressing_right_unit: bool,
-    pressing_launch_btn: bool,
-    dragging_aim: bool,
-    last_click_time: Instant,
+    input: InputController,
 }
 
 impl App {
@@ -234,27 +230,13 @@ impl App {
         self.engine.save_state(&self.assets, &self.state_path);
     }
 
-    fn picker_max_page(&self) -> usize {
-        let n = self
-            .assets
-            .filter(self.ui.picker_filter, &self.engine.favs, &self.ui.picker_search)
-            .len();
-        let page_size = Renderer::picker_page_size(&self.engine).max(1);
-        ((n + page_size - 1) / page_size).saturating_sub(1)
-    }
-
     fn update_input_region(&mut self) {
         let Some(win) = &self.window else { return };
         if let Some(wr) = &mut self.wayland_reg {
-            let full_grab = self.pressing_left_unit
-                || self.pressing_right_unit
-                || self.pressing_launch_btn;
+            let full_grab = self.input.is_pointer_grabbed();
             if full_grab
                 || (!self.engine.fullscreen_mode
-                    && (self.ui.hovered
-                        || self.ui.picker_open
-                        || self.dragging_aim
-                        || self.dragging_move))
+                    && (self.ui.hovered || self.ui.picker_open || self.input.is_dragging()))
             {
                 let sz = win.inner_size().to_logical::<f32>(win.scale_factor());
                 wr.set_rects(&[render::LogicalRect {
@@ -268,23 +250,6 @@ impl App {
                 wr.set_rects(&rects);
             }
         }
-    }
-
-    fn toggle_window_mode(&mut self) {
-        self.engine.fullscreen_mode = !self.engine.fullscreen_mode;
-        if let Some(win) = &self.window {
-            let sf = win.scale_factor();
-            if self.engine.fullscreen_mode {
-                if let Some(mon) = win.current_monitor().or_else(|| win.primary_monitor()) {
-                    let sz = mon.size().to_logical::<f32>(sf);
-                    let _ = win.request_inner_size(LogicalSize::new(sz.width, sz.height));
-                    win.set_outer_position(mon.position());
-                }
-            } else {
-                let _ = win.request_inner_size(LogicalSize::new(COMPACT_W, COMPACT_H));
-            }
-        }
-        self.save_now();
     }
 
     fn redraw(&mut self) {
@@ -366,7 +331,10 @@ impl ApplicationHandler for App {
         let speech_fading = self.engine.speech.t > 0.0
             && (self.engine.speech.t < 0.40
                 || (self.engine.speech.max_t - self.engine.speech.t) < 0.16);
-        let fast = self.engine.needs_fast_tick() || self.ui.hovered || speech_fading;
+        let fast = self.engine.needs_fast_tick()
+            || self.ui.hovered
+            || speech_fading
+            || self.input.has_pending_click();
         let interval = if fast {
             Duration::from_millis(16)
         } else {
@@ -375,14 +343,12 @@ impl ApplicationHandler for App {
 
         if dt >= interval.as_secs_f32() {
             self.last_tick = now;
+            let pending_fired = self.input.poll_pending(&self.assets, &mut self.engine);
             let hold = self.ui.hovered || self.ui.picker_open;
-            let changed = self.engine.step(&self.assets, dt, hold);
+            let changed = self.engine.step(&self.assets, dt, hold) || pending_fired;
             self.sync_sprite();
 
-            let target = if (self.ui.hovered || self.ui.picker_open)
-                && !self.dragging_aim
-                && !self.dragging_move
-            {
+            let target = if (self.ui.hovered || self.ui.picker_open) && !self.input.is_dragging() {
                 1.0
             } else {
                 0.0
@@ -438,67 +404,17 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                self.ui.hovered = false;
-                self.ui.hovered_dock = None;
-                self.ui.picker_hover_cell = None;
+                self.input.on_leave(&mut self.ui);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let dpr = self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0);
                 let (px, py) = (position.x as f32 / dpr, position.y as f32 / dpr);
                 self.cursor_pos = (px, py);
-
-                let hit_u = self.engine.hit_unit(px, py);
-                if hit_u && !self.ui.picker_open && !self.dragging_aim && !self.dragging_move {
-                    self.engine.glance_at(px);
-                }
-                self.ui.hovered_dock = Renderer::hit_dock(&self.engine, &self.ui, px, py);
-                self.ui.picker_hover_cell = None;
-                if self.ui.picker_open && Renderer::picker_rect(&self.engine).contains(px, py) {
-                    let page_size = Renderer::picker_page_size(&self.engine);
-                    for s in 0..page_size {
-                        if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
-                            self.ui.picker_hover_cell = Some(s);
-                            break;
-                        }
-                    }
-                }
-                let dock_zone = Renderer::dock_bar_rect(&self.engine).expanded(18.0);
-                self.ui.hovered = hit_u
-                    || self.ui.hovered_dock.is_some()
-                    || self.ui.picker_open
-                    || dock_zone.contains(px, py);
-
-                if self.pressing_left_unit {
-                    if !self.dragging_move
-                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 6.0
-                    {
-                        self.dragging_move = true;
-                        self.ui.picker_open = false;
-                        self.engine.begin_drag_move(self.press_pos.0, self.press_pos.1);
-                    }
-                    if self.dragging_move {
-                        self.engine.update_drag_move(px, py);
-                    }
-                }
-
-                if self.pressing_right_unit {
-                    self.engine.update_drag_aim(px, py);
-                } else if self.pressing_launch_btn {
-                    if !self.dragging_aim
-                        && (px - self.press_pos.0).hypot(py - self.press_pos.1) > 8.0
-                    {
-                        self.dragging_aim = true;
-                        self.ui.picker_open = false;
-                        self.engine.begin_drag_aim(px, py);
-                    }
-                    if self.dragging_aim {
-                        self.engine.update_drag_aim(px, py);
-                    }
-                }
+                self.input.on_motion(px, py, &mut self.engine, &mut self.ui);
 
                 if let Some(win) = &self.window {
                     let hand = self.ui.hovered_dock.is_some()
-                        || hit_u
+                        || self.engine.hit_unit(px, py)
                         || self.ui.picker_hover_cell.is_some();
                     win.set_cursor(if hand {
                         CursorIcon::Pointer
@@ -509,69 +425,34 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if !self.ui.picker_open {
-                    return;
-                }
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
-                if dy > 0.0 && self.ui.picker_page > 0 {
-                    self.ui.picker_page -= 1;
-                } else if dy < 0.0 && self.ui.picker_page < self.picker_max_page() {
-                    self.ui.picker_page += 1;
-                }
-                if let Some(win) = &self.window {
-                    win.request_redraw();
+                if dy != 0.0
+                    && self
+                        .input
+                        .on_scroll(dy > 0.0, &self.assets, &self.engine, &mut self.ui)
+                {
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let (px, py) = self.cursor_pos;
-                if state == ElementState::Released && button == MouseButton::Right {
-                    if self.pressing_right_unit {
-                        self.pressing_right_unit = false;
-                        self.dragging_aim = false;
-                        self.engine.release_drag_aim(&self.assets);
-                        self.update_input_region();
-                        if let Some(win) = &self.window {
-                            win.request_redraw();
-                        }
-                    }
-                    return;
-                }
-                if state == ElementState::Released && button == MouseButton::Left {
-                    if self.pressing_launch_btn {
-                        self.pressing_launch_btn = false;
-                        if self.dragging_aim {
-                            self.dragging_aim = false;
-                            self.engine.release_drag_aim(&self.assets);
-                        } else {
-                            self.engine.launch_random_pinball(&self.assets);
-                        }
-                        if let Some(win) = &self.window {
-                            win.request_redraw();
-                        }
-                        return;
-                    }
-                    if self.pressing_left_unit {
-                        self.pressing_left_unit = false;
-                        if self.dragging_move {
-                            self.dragging_move = false;
-                            self.engine.end_drag_move();
-                        } else {
-                            let now = Instant::now();
-                            let is_dbl =
-                                now.duration_since(self.last_click_time) < Duration::from_millis(340);
-                            self.last_click_time = now;
-                            if is_dbl {
-                                self.engine.play_special(&self.assets);
-                                self.last_click_time = now - Duration::from_secs(5);
-                            } else {
-                                self.engine.poke_unit(&self.assets);
+                if state == ElementState::Released {
+                    let btn = match button {
+                        MouseButton::Left => Some(PointerBtn::Left),
+                        MouseButton::Right => Some(PointerBtn::Right),
+                        _ => None,
+                    };
+                    if let Some(b) = btn {
+                        if self.input.on_release(b, &self.assets, &mut self.engine) {
+                            self.update_input_region();
+                            if let Some(win) = &self.window {
+                                win.request_redraw();
                             }
-                        }
-                        if let Some(win) = &self.window {
-                            win.request_redraw();
                         }
                     }
                     return;
@@ -579,165 +460,41 @@ impl ApplicationHandler for App {
                 if state != ElementState::Pressed {
                     return;
                 }
-
-                if self.ui.picker_open {
-                    if Renderer::picker_rect(&self.engine).contains(px, py) {
-                        if button == MouseButton::Left {
-                            if Renderer::picker_close_rect(&self.engine).contains(px, py) {
-                                self.ui.picker_open = false;
-                                self.ui.picker_search.clear();
-                            } else if Renderer::picker_gacha_rect(&self.engine).contains(px, py) {
-                                self.engine.roll_random_char(&self.assets, self.ui.picker_filter);
-                                self.sync_sprite();
-                                self.save_now();
-                            } else if Renderer::picker_prev_rect(&self.engine).contains(px, py)
-                                && self.ui.picker_page > 0
-                            {
-                                self.ui.picker_page -= 1;
-                            } else if Renderer::picker_next_rect(&self.engine).contains(px, py)
-                                && self.ui.picker_page < self.picker_max_page()
-                            {
-                                self.ui.picker_page += 1;
-                            } else {
-                                let mut hit_filter = false;
-                                for i in 0..8 {
-                                    if Renderer::picker_filter_rect(&self.engine, i).contains(px, py) {
-                                        self.ui.picker_filter = if i == 0 {
-                                            -1
-                                        } else if i == 1 {
-                                            -2
-                                        } else {
-                                            i as i32 - 2
-                                        };
-                                        self.engine.rotate_filter = self.ui.picker_filter;
-                                        self.ui.picker_page = 0;
-                                        hit_filter = true;
-                                        break;
-                                    }
-                                }
-                                if !hit_filter {
-                                    let list = self.assets.filter(
-                                        self.ui.picker_filter,
-                                        &self.engine.favs,
-                                        &self.ui.picker_search,
-                                    );
-                                    let page_size = Renderer::picker_page_size(&self.engine);
-                                    for s in 0..page_size {
-                                        if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
-                                            if let Some(&ci) = list.get(self.ui.picker_page * page_size + s) {
-                                                self.engine.set_char(&self.assets, ci);
-                                                self.sync_sprite();
-                                                self.save_now();
-                                                self.ui.picker_open = false;
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        } else if button == MouseButton::Right {
-                            let list = self.assets.filter(
-                                self.ui.picker_filter,
-                                &self.engine.favs,
-                                &self.ui.picker_search,
-                            );
-                            let page_size = Renderer::picker_page_size(&self.engine);
-                            for s in 0..page_size {
-                                if Renderer::picker_cell_rect(&self.engine, s).contains(px, py) {
-                                    if let Some(&ci) = list.get(self.ui.picker_page * page_size + s) {
-                                        self.engine.toggle_favorite(ci);
-                                        self.save_now();
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(win) = &self.window {
-                            win.request_redraw();
-                        }
-                        return;
-                    } else if !Renderer::dock_bar_rect(&self.engine).contains(px, py) {
-                        self.ui.picker_open = false;
-                    }
-                }
-
-                if button == MouseButton::Right {
-                    if self.engine.hit_unit(px, py) {
-                        self.ui.picker_open = false;
-                        self.pressing_right_unit = true;
-                        self.press_pos = (px, py);
-                        self.dragging_aim = true;
-                        self.engine.begin_drag_aim(px, py);
-                        self.update_input_region();
-                        if let Some(win) = &self.window {
-                            win.request_redraw();
-                        }
-                    }
-                    return;
-                }
-
                 if button == MouseButton::Middle && !self.engine.fullscreen_mode {
                     if let Some(win) = &self.window {
                         let _ = win.drag_window();
                     }
                     return;
                 }
-
-                if button != MouseButton::Left {
+                let btn = match button {
+                    MouseButton::Left => Some(PointerBtn::Left),
+                    MouseButton::Right => Some(PointerBtn::Right),
+                    _ => None,
+                };
+                let Some(b) = btn else {
+                    return;
+                };
+                let res = self.input.on_press(
+                    b,
+                    px,
+                    py,
+                    &mut self.assets,
+                    &mut self.engine,
+                    &mut self.ui,
+                    &self.state_path,
+                );
+                if res.exit {
+                    event_loop.exit();
                     return;
                 }
-
-                if let Some(btn) = Renderer::hit_dock(&self.engine, &self.ui, px, py) {
-                    match btn {
-                        DockBtn::Prev => {
-                            self.engine.step_char(&self.assets, -1, self.ui.picker_filter);
-                            self.sync_sprite();
-                            self.save_now();
-                        }
-                        DockBtn::Char => {
-                            self.ui.picker_open = !self.ui.picker_open;
-                        }
-                        DockBtn::Next => {
-                            self.engine.step_char(&self.assets, 1, self.ui.picker_filter);
-                            self.sync_sprite();
-                            self.save_now();
-                        }
-                        DockBtn::Special => {
-                            self.ui.picker_open = false;
-                            self.engine.play_special(&self.assets);
-                        }
-                        DockBtn::Launch => {
-                            self.ui.picker_open = false;
-                            self.pressing_launch_btn = true;
-                            self.press_pos = (px, py);
-                            self.dragging_aim = false;
-                        }
-                        DockBtn::AutoRotate => {
-                            self.engine.toggle_auto_rotate();
-                            self.save_now();
-                        }
-                        DockBtn::Quit => {
-                            self.save_now();
-                            event_loop.exit();
-                        }
-                    }
-                    if let Some(win) = &self.window {
-                        win.request_redraw();
-                    }
-                    return;
-                }
-
-                if self.engine.hit_unit(px, py) {
-                    self.pressing_left_unit = true;
-                    self.press_pos = (px, py);
-                    self.dragging_move = false;
-                    return;
-                }
-
-                if !self.engine.fullscreen_mode {
+                if !res.handled && b == PointerBtn::Left && !self.engine.fullscreen_mode {
                     if let Some(win) = &self.window {
                         let _ = win.drag_window();
                     }
+                }
+                self.update_input_region();
+                if let Some(win) = &self.window {
+                    win.request_redraw();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -762,7 +519,12 @@ impl ApplicationHandler for App {
                             self.ui.picker_page -= 1;
                         }
                         Key::Named(NamedKey::ArrowRight)
-                            if self.ui.picker_page < self.picker_max_page() =>
+                            if self.ui.picker_page
+                                < InputController::picker_max_page(
+                                    &self.assets,
+                                    &self.engine,
+                                    &self.ui,
+                                ) =>
                         {
                             self.ui.picker_page += 1;
                         }
@@ -784,22 +546,12 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Space) => {
                         self.engine.play_special(&self.assets);
                     }
-                    Key::Named(NamedKey::Tab) => {
-                        self.ui.picker_open = true;
-                    }
                     Key::Character(ref s) => match s.to_lowercase().as_str() {
                         "f" => self.engine.launch_random_pinball(&self.assets),
                         "a" => {
                             self.engine.toggle_auto_rotate();
                             self.save_now();
                         }
-                        "c" => self.ui.picker_open = true,
-                        "g" | "r" => {
-                            self.engine.roll_random_char(&self.assets, self.ui.picker_filter);
-                            self.sync_sprite();
-                            self.save_now();
-                        }
-                        "w" => self.toggle_window_mode(),
                         "q" => {
                             self.save_now();
                             event_loop.exit();
@@ -904,13 +656,7 @@ fn main() {
         canvas: None,
         last_tick: Instant::now(),
         cursor_pos: (0.0, 0.0),
-        press_pos: (0.0, 0.0),
-        pressing_left_unit: false,
-        dragging_move: false,
-        pressing_right_unit: false,
-        pressing_launch_btn: false,
-        dragging_aim: false,
-        last_click_time: Instant::now() - Duration::from_secs(5),
+        input: InputController::new(),
     };
     event_loop.run_app(&mut app).expect("run event loop");
 }

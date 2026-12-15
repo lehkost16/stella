@@ -10,7 +10,7 @@ use tiny_skia::{
     PixmapPaint, Rect, Stroke, Transform,
 };
 
-pub const DOCK_W: f32 = 226.0;
+pub const DOCK_W: f32 = 203.0;
 pub const DOCK_H: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -31,19 +31,17 @@ pub enum DockBtn {
     Prev = 0,
     Char = 1,
     Next = 2,
-    Special = 3,
-    Launch = 4,
-    AutoRotate = 5,
-    Quit = 6,
+    Launch = 3,
+    AutoRotate = 4,
+    Quit = 5,
 }
 
-pub const DOCK_BTN_COUNT: usize = 7;
+pub const DOCK_BTN_COUNT: usize = 6;
 
 pub const ALL_DOCK_BTNS: [DockBtn; DOCK_BTN_COUNT] = [
     DockBtn::Prev,
     DockBtn::Char,
     DockBtn::Next,
-    DockBtn::Special,
     DockBtn::Launch,
     DockBtn::AutoRotate,
     DockBtn::Quit,
@@ -578,7 +576,7 @@ impl Renderer {
 
     pub fn dock_btn_rects(g: &PetEngine) -> [LogicalRect; DOCK_BTN_COUNT] {
         let bar = Self::dock_bar_rect(g);
-        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0, 22.0];
+        let ws = [18.0, 82.0, 18.0, 22.0, 22.0, 22.0];
         let mut out = [LogicalRect {
             x: 0.0,
             y: 0.0,
@@ -589,7 +587,7 @@ impl Renderer {
         let cy = bar.y + 3.0;
         let bh = bar.h - 6.0;
         for i in 0..DOCK_BTN_COUNT {
-            if i == DockBtn::Special as usize {
+            if i == DockBtn::Launch as usize {
                 cx += 6.0;
             }
             out[i] = LogicalRect {
@@ -617,22 +615,18 @@ impl Renderer {
     }
 
     pub fn dock_hint(assets: &AssetStore, g: &PetEngine, btn: DockBtn) -> String {
-        let m = assets.chars.get(g.unit.char_idx);
         match btn {
             DockBtn::Prev => "上一位角色".into(),
-            DockBtn::Char => format!("展开角色选单（共 {} 位）", assets.chars.len()),
+            DockBtn::Char => format!("选择角色（共 {} 位）", assets.chars.len()),
             DockBtn::Next => "下一位角色".into(),
-            DockBtn::Special => m
-                .map(|c| format!("必杀技：{}", c.skill_jp))
-                .unwrap_or_else(|| "必杀演出".into()),
-            DockBtn::Launch => "点按弹射 · 拖拽拉弓瞄准".into(),
+            DockBtn::Launch => "点按弹射 · 拖拽拉弓".into(),
             DockBtn::AutoRotate => if g.auto_rotate {
                 "自动轮播：开（每 30 秒换人）"
             } else {
                 "自动轮播：关（每 30 秒换人）"
             }
             .into(),
-            DockBtn::Quit => "退出桌宠".into(),
+            DockBtn::Quit => "退出".into(),
         }
     }
 
@@ -913,14 +907,6 @@ impl Renderer {
                 h: 310.0,
             });
         }
-        if g.ribbon.t > 0.0 && !g.ribbon.text.is_empty() && !ui.picker_open {
-            include(LogicalRect {
-                x: (g.unit.x - 165.0).max(0.0),
-                y: (g.unit.y - 340.0).max(0.0),
-                w: 330.0,
-                h: 340.0,
-            });
-        }
         for pt in &g.particles {
             include(LogicalRect {
                 x: pt.x - 20.0,
@@ -1127,7 +1113,6 @@ impl Renderer {
         }
 
         // 4. Matte Left-Accent Original Japanese Speech Bubble
-        // let mut speech_rect: Option<LogicalRect> = None;
         if g.speech.t > 0.0 && !g.speech.text.is_empty() && !ui.picker_open {
             let font_px = 10.8 * dpr;
             let line_h = 14.6 * dpr;
@@ -1141,20 +1126,13 @@ impl Renderer {
             let bw = (tw_px / dpr + 24.0).clamp(76.0, 246.0);
             let bh = (th_px / dpr + 14.0).clamp(28.0, 82.0);
             let u = &g.unit;
-            let is_sp = matches!(u.phase, PetPhase::SpecialLand | PetPhase::SpecialPose);
-            let head_off = if is_sp {
-                116.0
-            } else {
-                25.0 * SPRITE_SCALE + 16.0
-            };
-            let min_y = if g.ribbon.t > 0.0 { 42.0 } else { 10.0 };
+            let head_off = 25.0 * SPRITE_SCALE + 16.0;
             let sr = LogicalRect {
                 x: (u.x - bw * 0.5).clamp(10.0, (g.stage_w - bw - 10.0).max(10.0)),
-                y: (u.y - head_off - bh).clamp(min_y, (g.stage_h - bh - 70.0).max(min_y)),
+                y: (u.y - head_off - bh).clamp(10.0, (g.stage_h - bh - 70.0).max(10.0)),
                 w: bw,
                 h: bh,
             };
-            // speech_rect = Some(sr);
 
             let elapsed = g.speech.max_t - g.speech.t;
             let mut al = 1.0f32;
@@ -1216,41 +1194,7 @@ impl Renderer {
             );
         }
 
-        // 5. Matte Skill Banner temporarily disabled; uncomment along with pet.rs::play_special to re-enable.
-        /*
-        if g.ribbon.t > 0.0 && !g.ribbon.text.is_empty() && !ui.picker_open {
-            let al = (g.ribbon.t / 0.4).min(1.0);
-            let ec = g.ribbon.elem.unwrap_or(Element::Fire).color();
-            let (tw_px, _, _) =
-                self.get_or_shape_text(&g.ribbon.text, 11.0 * dpr, 14.0 * dpr, true, None);
-            let bw = (tw_px / dpr + 22.0).clamp(120.0, 280.0);
-            let bh = 24.0;
-            let by = speech_rect
-                .map(|sr| (sr.y - bh - 7.0).max(8.0))
-                .unwrap_or_else(|| (g.unit.y - 148.0).max(10.0));
-            let rr = LogicalRect {
-                x: (g.unit.x - bw * 0.5).clamp(10.0, (g.stage_w - bw - 10.0).max(10.0)),
-                y: by,
-                w: bw,
-                h: bh,
-            };
-            fill_rrect(pm, rr, 6.0, with_alpha(Color::from_rgba8(30, 35, 48, 236), al), xf);
-            stroke_rrect(pm, rr, 6.0, 1.4, with_alpha(ec, al), xf);
-            self.draw_text_centered(
-                pm,
-                &g.ribbon.text,
-                rr,
-                11.0,
-                true,
-                with_alpha(Color::from_rgba8(250, 245, 230, 255), al),
-                dpr,
-                ox,
-                oy,
-            );
-        }
-        */
-
-        // 6. Responsive Translucent 2-Row Bottom Character Drawer (10–20 cards/page)
+        // 5. Responsive Translucent 2-Row Character Drawer (10–16 cards/page)
         if ui.picker_open {
             let pl = Self::picker_layout(g);
             let pr = pl.rect;
@@ -1602,19 +1546,6 @@ impl Renderer {
                             dpr,
                             Some(ox + r.x + r.w - 2.0),
                         );
-                    }
-                    DockBtn::Special => {
-                        let mut pb = PathBuilder::new();
-                        pb.move_to(cx + 1.0, cy - 5.0);
-                        pb.line_to(cx - 3.0, cy + 0.4);
-                        pb.line_to(cx + 0.2, cy + 0.4);
-                        pb.line_to(cx - 1.2, cy + 5.0);
-                        pb.line_to(cx + 3.2, cy - 0.7);
-                        pb.line_to(cx, cy - 0.7);
-                        pb.close();
-                        if let Some(p) = pb.finish() {
-                            pm.fill_path(&p, &paint_solid(with_alpha(ec, al)), FillRule::Winding, xf, None);
-                        }
                     }
                     DockBtn::Launch => {
                         let mut pb = PathBuilder::new();
